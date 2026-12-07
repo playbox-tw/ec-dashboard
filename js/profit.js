@@ -28144,6 +28144,23 @@ async function momoAutoPushStock(){
   try{ await window.__cloudStock.setSnapshot(v); console.log('[momoAutoPushStock] ✓'); if(typeof showToast==='function') showToast('已自動同步庫存到雲端','success'); }
   catch(e){ console.warn('[momoAutoPushStock] ✗',e); if(typeof showToast==='function') showToast('庫存自動同步失敗，資料在本機、可重新上傳再試','warn'); }
 }
+// 甲乙配：最近一次「進價/售價有變動」的歷程若是人工調整（編輯商品、單品分析彈窗），商品同步就不要用 MOMO 檔的舊值蓋回去。
+//   判斷只看 history（不加新欄位）：找最後一筆跟前一筆有價的紀錄相比進價或售價不同的 entry，note 不是「商品資料同步／商品資訊同步／商品主檔匯入」開頭＝人工。
+//   MOMO 檔跟目前主檔一致時本來就沒差異，不受影響；之後要改回檔案的值，請在編輯商品手動改。
+function momoPriceManualLocked(p){
+  const h=(p&&Array.isArray(p.history))?p.history:[];
+  const num=v=>(typeof v==='number'&&isFinite(v))?v:null;
+  let prev=null, last=null;
+  for(const e of h){
+    if(!e) continue;
+    const pp=num(e.purchasePrice), sp=num(e.salePrice);
+    if(pp==null && sp==null) continue;
+    if(prev && (pp!==prev.pp || sp!==prev.sp)) last=e;
+    prev={pp,sp};
+  }
+  if(!last) return false;
+  return !/^商品(資料|資訊)同步|^商品主檔匯入/.test(String(last.note||''));
+}
 // 三態：兩檔=完整比對；只莫筆克成本=只比成本（掃主檔既有商品的 origin→cost）；只商品資訊=比品名/售價/狀態/新品（無成本）。
 function momoBuildSyncPlan(parsed){
   const hasInfo=!!(parsed&&parsed.info), hasCost=!!(parsed&&parsed.cost);
@@ -28152,7 +28169,7 @@ function momoBuildSyncPlan(parsed){
   ['甲配','乙配'].forEach(shop=>{
     const master=momoLoadProducts(shop);
     const bySku=new Map(master.map(p=>[p.sku,p]));
-    const costChanged=[], priceChanged=[], nameChanged=[], discontinued=[], reactivate=[], f1102Only=[], blankStatus=[], newItems=[], newInactive=[], noCost=[];
+    const costChanged=[], priceChanged=[], priceKept=[], nameChanged=[], discontinued=[], reactivate=[], f1102Only=[], blankStatus=[], newItems=[], newInactive=[], noCost=[];
     const seen=new Set();
     // 「本期」＝這個賣場有資料的最新月份；本期有銷售＝同動銷率分子口徑（grossQty>0 或營收≠0）。只對「將標下架」的少數候選算。
     const salesMonth=(momoVisibleMonths(shop).slice(-1)[0])||'';
@@ -28178,8 +28195,10 @@ function momoBuildSyncPlan(parsed){
           if(newCost===null){ if(inc.origin) noCost.push({sku, origin:inc.origin, name:p.name}); }   // Q3：查無成本，成本不動
           else if(Number(p.cost)!==Number(newCost)) costChanged.push({sku, name:p.name, old:p.cost, new:newCost});
         }
-        if(Number(p.purchasePrice)!==Number(inc.purchasePrice)||Number(p.salePrice)!==Number(inc.salePrice))
-          priceChanged.push({sku, name:p.name, oldP:p.purchasePrice, newP:inc.purchasePrice, oldS:p.salePrice, newS:inc.salePrice});
+        if(Number(p.purchasePrice)!==Number(inc.purchasePrice)||Number(p.salePrice)!==Number(inc.salePrice)){
+          const it={sku, name:p.name, oldP:p.purchasePrice, newP:inc.purchasePrice, oldS:p.salePrice, newS:inc.salePrice};
+          if(momoPriceManualLocked(p)) priceKept.push(it); else priceChanged.push(it);   // 人工調整過 → 不蓋回，預覽只列出
+        }
         if(String(p.name||'')!==String(inc.name||'')) nameChanged.push({sku, old:p.name, new:inc.name});
         if(!inc.status) blankStatus.push({sku, name:p.name, discontinued:p.discontinued===true});   // 銷售狀況空白：多半是欄位沒帶出來／匯出不完整，不當非進行、不自動改上下架（60% 防呆也擋不住「部分欄位空白」），只在預覽列出
         if(inc.status && inc.status!=='進行' && !p.discontinued) discontinued.push({sku, name:p.name, status:inc.status, hasSales:_hasSales(p)});   // Q2：銷售狀況≠進行 → 標下架（同商品多規格任一進行＝進行，已在 momoParseProductInfo 聚合）
@@ -28211,7 +28230,7 @@ function momoBuildSyncPlan(parsed){
     const activeCount=master.filter(p=>p.discontinued!==true).length;
     // 防呆：將標下架超過「現有上架商品」的 60% → 這份商品資訊可能不完整或傳錯店，要勾「我確定」才能寫入
     const overHalf=activeCount>0 && (discontinued.length/activeCount)>0.6;
-    plan.shops[shop]={costChanged,priceChanged,nameChanged,discontinued,reactivate,f1102Only,blankStatus,newItems,newInactive,noCost,notSeen,activeCount,overHalf,salesMonth};
+    plan.shops[shop]={costChanged,priceChanged,priceKept,nameChanged,discontinued,reactivate,f1102Only,blankStatus,newItems,newInactive,noCost,notSeen,activeCount,overHalf,salesMonth};
   });
   return plan;
 }
@@ -28373,13 +28392,14 @@ function momoRenderSyncPreview(shop){
     const sp=P.shops[s]; if(!sp) return '';
     const inner=cat('成本有變動',sp.costChanged,'momoSyncApplyCost','套用成本','#374151')
       +cat('售價/進價有變動',sp.priceChanged,'momoSyncApplyPrice','套用價格','#374151')
+      +(sp.priceKept&&sp.priceKept.length?`<details style="font-size:12px;color:#9ca3af;padding:6px 0;border-top:1px solid #f3f4f6"><summary style="cursor:pointer">手動調整過的進價/售價 ${sp.priceKept.length} 筆（<b>不會被這份檔覆蓋</b>；檔案的值跟目前不同，要改請到編輯商品手動改）</summary><div style="max-height:170px;overflow:auto;font-size:11px;line-height:1.7;margin-top:4px;padding-left:8px">${sp.priceKept.slice(0,500).map(x=>'· '+_momoEsc(x.name||'')+' <span style="color:#9ca3af">'+_momoEsc(x.sku)+'</span>　目前 進價 '+_momoEsc(x.oldP)+' / 售價 '+_momoEsc(x.oldS)+'　檔案 進價 '+_momoEsc(x.newP)+' / 售價 '+_momoEsc(x.newS)).join('<br>')}${sp.priceKept.length>500?'<br>…共 '+sp.priceKept.length+' 筆':''}</div></details>`:'')
       +cat('商品名稱有變動',sp.nameChanged,'momoSyncApplyName','套用名稱','#374151')
       +statusBlock(s,sp)
       +cat('未建檔品項',sp.newItems,'momoSyncApplyNew','一鍵新增','#5b5fcf')
       +momoSyncInactiveNewHtml(sp.newInactive)
       +(sp.noCost.length?`<div style="font-size:12px;color:#f97316;padding:6px 0;border-top:1px solid #f3f4f6">查無成本 ${sp.noCost.length}（莫筆克表沒這些原廠編號，成本不動）：${sp.noCost.slice(0,10).map(x=>x.origin).join('、')}</div>`:'')
       +(sp.notSeen.length?`<details style="font-size:12px;color:#9ca3af;padding:6px 0;border-top:1px solid #f3f4f6"><summary style="cursor:pointer">本次未比對到 ${sp.notSeen.length}（主檔有、這份 MOMO資訊沒有；<b>不會自動改上下架</b>，因為這份檔不一定是完整在架清單）</summary><div style="max-height:170px;overflow:auto;font-size:11px;line-height:1.7;margin-top:4px;padding-left:8px">${sp.notSeen.slice(0,500).map(k=>'· '+_momoEsc(k)).join('<br>')}${sp.notSeen.length>500?'<br>…共 '+sp.notSeen.length+' 筆':''}</div></details>`:'');
-    const clean=!sp.costChanged.length&&!sp.priceChanged.length&&!sp.nameChanged.length&&!sp.discontinued.length&&!(sp.reactivate&&sp.reactivate.length)&&!(sp.f1102Only&&sp.f1102Only.length)&&!(sp.blankStatus&&sp.blankStatus.length)&&!sp.newItems.length&&!(sp.newInactive&&sp.newInactive.length)&&!sp.noCost.length&&!sp.notSeen.length;
+    const clean=!sp.costChanged.length&&!sp.priceChanged.length&&!(sp.priceKept&&sp.priceKept.length)&&!sp.nameChanged.length&&!sp.discontinued.length&&!(sp.reactivate&&sp.reactivate.length)&&!(sp.f1102Only&&sp.f1102Only.length)&&!(sp.blankStatus&&sp.blankStatus.length)&&!sp.newItems.length&&!(sp.newInactive&&sp.newInactive.length)&&!sp.noCost.length&&!sp.notSeen.length;
     return `<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;margin-bottom:10px">
       <div style="font-size:13px;font-weight:700;margin-bottom:2px">${s}</div>
       ${clean?'<div style="font-size:12px;color:#10b981">無差異</div>':inner}</div>`;
