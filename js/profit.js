@@ -22175,8 +22175,8 @@ const MOMO_PROFIT_COLS=[
   {k:'qty',label:'本期銷量',fmt:'num',w:100,info:'對帳數量＝賣出−客退。進價×銷量即為營收。',infoMoPlus:'對帳明細逐列數量合計。營收＝A 貨款＋B 運費代收（含稅，非進價×銷量）。'},
   {k:'convRate',label:'成交率',fmt:'pct1',w:96,info:'對帳數量 ÷ 瀏覽量。',noMoPlus:true},
   {k:'revenue',label:'營收',fmt:'money',w:130,info:'未稅進價 × 對帳數量。已扣客退。（未稅）',infoMoPlus:'含稅營收 ＝ A 貨款（代收金額＋mo點支付＋全站抵用券支付）＋ B 運費代收（消費者支付運費、mo點、商店免運券補貼）。同 KPI 月結表「營收」（＝對帳單商店開立發票金額），非進價×銷量。B 按同訂單商品營收攤到各商品。'},
-  {k:'itemProfit',label:'商品淨利',fmt:'money',w:118,moPlusOnly:true,info:'單品優化用（運費整層拿掉）：商品淨利 ＝ A 貨款×100/105（扣營業稅）− 商品成本(未稅) − D 手續費（含免運活動服務費）。B 運費代收不加、C 代扣運費不扣。缺成本顯「—」。'},
-  {k:'itemMargin',label:'商品淨利率',fmt:'pct1',w:116,moPlusOnly:true,info:'單品優化用：商品淨利 ÷ A 貨款（含稅 A、不含 B）。運費整層拿掉，不被運費代收墊高。與右邊「淨利率」（對帳口徑：含 B、扣 C、÷(A＋B)）用途不同。缺成本顯「—」。'},
+  {k:'itemProfit',label:'商品淨利',fmt:'money',w:118,info:'扣運費前的淨利（看定價本身賺不賺）：商品淨利 ＝ 淨利貢獻 ＋ 該商品分攤到的出貨運費。仍扣商品成本、平台費用與倉租（乙配）。需要有該月運費資料（甲配 C1202／乙配 C1204）才算得出，否則顯「—」；缺成本也顯「—」。（未稅）',infoMoPlus:'單品優化用（運費整層拿掉）：商品淨利 ＝ A 貨款×100/105（扣營業稅）− 商品成本(未稅) − D 手續費（含免運活動服務費）。B 運費代收不加、C 代扣運費不扣。缺成本顯「—」。'},
+  {k:'itemMargin',label:'商品淨利率',fmt:'pct1',w:116,info:'商品淨利 ÷ 未稅營收。與右邊「淨利率」（已扣運費的實際口徑）對照，把定價問題與運費問題拆開看。缺運費資料或缺成本顯「—」。',infoMoPlus:'單品優化用：商品淨利 ÷ A 貨款（含稅 A、不含 B）。運費整層拿掉，不被運費代收墊高。與右邊「淨利率」（對帳口徑：含 B、扣 C、÷(A＋B)）用途不同。缺成本顯「—」。'},
   {k:'margin',label:'淨利率',fmt:'pct1',w:100,info:'淨利 ÷ 未稅營收。淨利＝營收 − 商品成本 − 平台費用 − 物流 − 倉租（乙配逐SKU、甲配無）。',infoMoPlus:'淨利 ÷ 營收(A＋B)。淨利＝營收×100/105(扣營業稅) − 成本(未稅) − D手續費(逐列15項) − C代扣運費。C/D 不抵進項稅（同 KPI）。'},
   {k:'profit',label:'淨利貢獻',fmt:'money',w:130,info:'該商品淨利金額＝營收 − 商品成本 − 平台費用 − 物流 − 倉租（乙配逐SKU、甲配無）。（未稅）',infoMoPlus:'該商品淨利金額＝營收(A＋B)×100/105 − 成本(未稅) − D手續費 − C代扣運費。'},
   {k:'feeRate',label:'成交費率',fmt:'pct1',w:128,info:'MO+ 成交手續費反推的費率（非檔期）。逐列 round(售價×數量×費率%)=手續費、跨月取交集。唯一解=粗體深色；多解=淡色範圍+「待收斂」（月份越多越收斂）；異常=紅（跨月候選互斥、代表有問題）；無成交手續費資料=「—」。排序與篩選皆依「範圍下界」＝能保證的最低費率（撈高費率商品）：篩「>10%」＝下界都 >10% 才算。多解列的下界即篩選/排序值。⚠ 僅供顯示與異常偵測，毛利一律走逐筆實際手續費、不用反推值。',moPlusOnly:true},
@@ -22694,6 +22694,15 @@ function momoRenderProfitBody(shop, tableOnly){
       }
       if(c.k==='itemProfit' || c.k==='itemMargin'){   // MO+ 商品淨利／商品淨利率（運費整層拿掉）：缺成本或營收≤0 → 「—」
         const v=r[c.k];
+        if(v==null && !r.moPlus){
+          const why2=(r.unitCost==null)?'缺成本 → 不顯示，避免成本記 0 造成虛高':(!(r.revenue>0)?'營收為 0 → 無法計算':'這個月還沒有運費資料（甲配 C1202／乙配 C1204）→ 無法拆出運費');
+          return `<td style="text-align:right;color:#c7cad1" title="${why2}">—</td>`;
+        }
+        if(!r.moPlus){
+          const tip2=`商品淨利 ${momoMoney(r.itemProfit)} ＝ 淨利貢獻 ${momoMoney(r.profit||0)} ＋ 分攤運費 ${momoMoney(r.itemFreight||0)}（扣運費前；仍扣成本、平台費、倉租）；商品淨利率 ＝ ÷ 未稅營收`.replace(/"/g,'&quot;');
+          if(c.k==='itemProfit') return `<td style="text-align:right;overflow:hidden;text-overflow:ellipsis;color:${v<0?'#dc2626':'#374151'}" title="${tip2}">${momoMoney(v)}</td>`;
+          return `<td style="text-align:right;overflow:hidden;text-overflow:ellipsis;font-weight:700;color:${v>=25?'#10b981':(v<0?'#dc2626':'#374151')}" title="${tip2}">${momoPct(v)}</td>`;
+        }
         if(v==null){
           const why=(r.covered===false)?'缺成本（原廠編號查無莫筆克成本）→ 不顯示，避免成本記 0 造成虛高':'營收為 0 → 無法計算';
           return `<td style="text-align:right;color:#c7cad1" title="${why}">—</td>`;
@@ -28601,6 +28610,7 @@ function momoStage4Redistribute(shop, period, rows){
       const 倉租_i=(frt.rentMode==='c1212')?(r.skuRentPeriod||0):0;   // C1212 逐SKU actual倉租(稅前、已按期別拆)；非c1212 時倉租仍併在 otherRate(營收攤)、此處0
       const 其他_i=(r.revenue||0)*frt.otherRate;   // rentMode=c1212 時 otherRate 已去 yiZucuRate(僅shared)；否則含倉租(營收攤)
       r.profit=(r.revenue||0)-物流_i-倉租_i-其他_i-(r.cost||0);
+      if(r.unitCost!==null){ r.itemFreight=物流_i; r.itemProfit=r.profit+物流_i; r.itemMargin=r.revenue>0?(r.itemProfit/r.revenue)*100:null; }   // 商品淨利＝扣運費前（淨利＋分攤運費；仍扣倉租）；缺成本（unitCost===null）不算
       r.margin=r.revenue>0?(r.profit/r.revenue)*100:(Math.abs(r.profit)>0.5?null:0);   // 營收0但有毛利→null（畫面「—」），不可回0
     });
   }
