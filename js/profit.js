@@ -28186,11 +28186,12 @@ function momoBuildSyncPlan(parsed){
     const _hasSales=p=>{ if(!_salesKeys.length) return false; try{ const a=momoAggregatePeriods(p,_salesKeys,shop,{lean:true}); const g=(a.grossQty!=null?a.grossQty:a.qty)||0; return g>0||Math.abs(a.revenue||0)>0.5; }catch(e){ return false; } };
     const f1102Skus=(shop==='乙配')?((momoLoadF1102(shop)||{}).skus||{}):{};   // 乙配 F1102 寄倉即時狀態，當復架輔助訊號
     // TEMP 品號轉正式：主檔 TEMP- 商品的原廠編號，剛好對到檔案裡「主檔沒有的品號」（一對一、檔案狀態進行、TEMP 無交易資料）→ 預覽列「TEMP 轉正式」，不再當成未建檔。
-    const _tempByOrigin={}, _incByOrigin={};
+    const _tempByOrigin={}, _incByOrigin={}, _tempByName={}, _incByName={}, _tempClaimed=new Set();
+    const _nmKey=x=>String(x||'').replace(/\s+/g,'').toLowerCase();
     if(hasInfo){
       const _inc0=parsed.info.products[shop]||{};
-      master.forEach(p=>{ if(/^TEMP-/i.test(String(p.sku||'')) && p.origin) (_tempByOrigin[p.origin]=_tempByOrigin[p.origin]||[]).push(p); });
-      Object.keys(_inc0).forEach(k=>{ const o=_inc0[k]&&_inc0[k].origin; if(o && !bySku.has(k) && _inc0[k].status==='進行') (_incByOrigin[o]=_incByOrigin[o]||[]).push(k); });
+      master.forEach(p=>{ if(/^TEMP-/i.test(String(p.sku||''))){ if(p.origin) (_tempByOrigin[p.origin]=_tempByOrigin[p.origin]||[]).push(p); const nk=_nmKey(p.name); if(nk) (_tempByName[nk]=_tempByName[nk]||[]).push(p); } });
+      Object.keys(_inc0).forEach(k=>{ const i0=_inc0[k]; if(!i0 || bySku.has(k) || i0.status!=='進行') return; const o=i0.origin; if(o) (_incByOrigin[o]=_incByOrigin[o]||[]).push(k); const nk=_nmKey(i0.name); if(nk) (_incByName[nk]=_incByName[nk]||[]).push(k); });
     }
     if(hasInfo){
       const incoming=parsed.info.products[shop]||{};
@@ -28200,11 +28201,14 @@ function momoBuildSyncPlan(parsed){
         const newCost=(hasCost && inc.origin && costMap[inc.origin]!==undefined)?costMap[inc.origin]:null;
         const p=bySku.get(sku);
         if(!p){   // 未建檔
-          { const ts=_tempByOrigin[inc.origin], is=_incByOrigin[inc.origin];
-            if(ts && ts.length===1 && is && is.length===1 && inc.status==='進行'){
+          if(inc.status==='進行'){   // 先比原廠編號（一對一）；對不到（例如多入組／組合品，原廠編號跟檔案不同）再比商品名稱（一對一、去空白不分大小寫）
+            let ts=_tempByOrigin[inc.origin], is=_incByOrigin[inc.origin], by='origin';
+            if(!(ts && ts.length===1 && is && is.length===1)){ const nk=_nmKey(inc.name); ts=_tempByName[nk]; is=_incByName[nk]; by='name'; }
+            if(ts && ts.length===1 && is && is.length===1 && !_tempClaimed.has(ts[0].sku)){
               let locked=false; try{ locked=momoSkuHistoryInfo(shop, ts[0].sku).has; }catch(e){}
-              if(!locked){ tempRename.push({oldSku:ts[0].sku, newSku:sku, name:ts[0].name||inc.name, origin:inc.origin}); seen.add(ts[0].sku); return; }
-            } }
+              if(!locked){ _tempClaimed.add(ts[0].sku); tempRename.push({oldSku:ts[0].sku, newSku:sku, name:ts[0].name||inc.name, origin:(by==='origin'?inc.origin:(ts[0].origin||'')), by}); seen.add(ts[0].sku); return; }
+            }
+          }
           // #510：銷售狀況不是「進行」（含空白）→ 不進「一鍵新增」，預覽另列「已下架、不建檔」只顯示。
           //   不然主檔清掉的已下架品號會被一鍵新增加回來，而且是上架狀態（沒有 discontinued）、上架日變今天。
           if(inc.status!=='進行'){ newInactive.push({sku, origin:inc.origin, name:inc.name, status:inc.status}); return; }
@@ -28251,7 +28255,9 @@ function momoBuildSyncPlan(parsed){
     const activeCount=master.filter(p=>p.discontinued!==true).length;
     // 防呆：將標下架超過「現有上架商品」的 60% → 這份商品資訊可能不完整或傳錯店，要勾「我確定」才能寫入
     const overHalf=activeCount>0 && (discontinued.length/activeCount)>0.6;
-    plan.shops[shop]={tempRename,costChanged,priceChanged,priceKept,nameChanged,discontinued,reactivate,f1102Only,blankStatus,newItems,newInactive,noCost,notSeen,activeCount,overHalf,salesMonth};
+    // 還沒對到正式品號的 TEMP 商品（含檔案候選清單，預覽可手動指定）
+    const tempPending=hasInfo?master.filter(p=>/^TEMP-/i.test(String(p.sku||'')) && !_tempClaimed.has(p.sku)).map(p=>({sku:p.sku,name:p.name||'',origin:p.origin||''})):[];
+    plan.shops[shop]={tempPending,tempRename,costChanged,priceChanged,priceKept,nameChanged,discontinued,reactivate,f1102Only,blankStatus,newItems,newInactive,noCost,notSeen,activeCount,overHalf,salesMonth};
   });
   return plan;
 }
@@ -28272,18 +28278,29 @@ function momoSyncApplyPrice(shop){
   items.forEach(it=>{ const p=bySku.get(it.sku); if(!p)return; p.purchasePrice=it.newP; p.salePrice=it.newS; p.history=p.history||[]; p.history.push({...momoNowParts(),cost:p.cost,purchasePrice:it.newP,salePrice:it.newS,note:'商品資料同步：進價/售價更新'}); });
   momoSaveProducts(shop,master); _momoSyncAfterApply(shop, shop+' 已更新 '+items.length+' 筆進價/售價');
 }
+function _momoTempRenameDo(shop, master, oldSku, newSku){
+  const p=master.find(x=>x.sku===oldSku); if(!p) return '找不到 TEMP 商品';
+  if(!/^TEMP-/i.test(oldSku)) return '只有 TEMP- 開頭的品號可以轉正式';
+  if(!newSku || !momoSkuValid(newSku)) return '正式品號格式不對（僅英數與「-」）';
+  if(master.some(x=>x!==p && x.sku===newSku)) return '正式品號已被其他商品使用';
+  try{ if(momoSkuHistoryInfo(shop, p.sku).has) return '此商品已有交易資料，品號不能改'; }catch(e){}
+  p.sku=newSku; p.history=p.history||[];
+  p.history.push({..._momoSyncHist(p,'商品資料同步：TEMP 品號轉正式（'+oldSku+' → '+newSku+'）'), changes:[{field:'品號',from:oldSku,to:newSku}]});
+  try{ momoRenameSkuOptlog(shop,oldSku,newSku); }catch(e){ try{ console.warn('[TEMP 轉正式 optlog 遷移]',e); }catch{} }
+  return '';
+}
+function momoSyncTempManual(shop, oldSku, inputId){
+  const el=document.getElementById(inputId); const newSku=String((el&&el.value)||'').trim();
+  if(!newSku){ if(typeof showToast==='function') showToast('請先填（或選）正式商品編號','warn'); return; }
+  const master=momoLoadProducts(shop);
+  const err=_momoTempRenameDo(shop, master, oldSku, newSku);
+  if(err){ if(typeof showToast==='function') showToast(err,'warn'); return; }
+  momoSaveProducts(shop,master); _momoSyncAfterApply(shop, shop+' 已把 '+oldSku+' 改成 '+newSku);
+}
 function momoSyncApplyTempRename(shop){
   const items=(_momoSyncPlan.shops[shop]||{}).tempRename||[]; if(!items.length){ if(typeof showToast==='function') showToast(momoShopDisplay(shop)+' 沒有 TEMP 品號可轉正式','info'); return; }
   const master=momoLoadProducts(shop); let n=0;
-  items.forEach(it=>{
-    const p=master.find(x=>x.sku===it.oldSku); if(!p) return;
-    if(master.some(x=>x!==p && x.sku===it.newSku)) return;   // 正式品號已被占用 → 不動
-    try{ if(momoSkuHistoryInfo(shop, p.sku).has) return; }catch(e){}
-    p.sku=it.newSku; p.history=p.history||[];
-    p.history.push({..._momoSyncHist(p,'商品資料同步：TEMP 品號轉正式（'+it.oldSku+' → '+it.newSku+'）'), changes:[{field:'品號',from:it.oldSku,to:it.newSku}]});
-    try{ momoRenameSkuOptlog(shop,it.oldSku,it.newSku); }catch(e){ try{ console.warn('[TEMP 轉正式 optlog 遷移]',e); }catch{} }
-    n++;
-  });
+  items.forEach(it=>{ if(!_momoTempRenameDo(shop, master, it.oldSku, it.newSku)) n++; });
   momoSaveProducts(shop,master); _momoSyncAfterApply(shop, shop+' 已把 '+n+' 個 TEMP 品號轉成正式品號');
 }
 function momoSyncApplyName(shop){
@@ -28425,7 +28442,8 @@ function momoRenderSyncPreview(shop){
   };
   const shopBlock=s=>{
     const sp=P.shops[s]; if(!sp) return '';
-    const inner=(sp.tempRename&&sp.tempRename.length?`<div style="display:flex;align-items:flex-start;gap:10px;padding:6px 0;border-top:1px solid #f3f4f6"><div style="flex:1;font-size:12px"><b style="color:#5b5fcf">TEMP 品號可轉正式 ${sp.tempRename.length}</b><div style="color:#9ca3af;margin-top:2px;line-height:1.7">${sp.tempRename.slice(0,20).map(x=>_momoEsc(x.name||'')+'　'+_momoEsc(x.oldSku)+' → <b>'+_momoEsc(x.newSku)+'</b>（原廠 '+_momoEsc(x.origin)+'）').join('<br>')}${sp.tempRename.length>20?'<br>…':''}</div></div><button onclick="momoSyncApplyTempRename('${shop}')" style="padding:4px 12px;border-radius:6px;border:none;background:#10b981;color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">轉成正式品號</button></div>`:'')
+    const inner=(sp.tempRename&&sp.tempRename.length?`<div style="display:flex;align-items:flex-start;gap:10px;padding:6px 0;border-top:1px solid #f3f4f6"><div style="flex:1;font-size:12px"><b style="color:#5b5fcf">TEMP 品號可轉正式 ${sp.tempRename.length}</b><div style="color:#9ca3af;margin-top:2px;line-height:1.7">${sp.tempRename.slice(0,20).map(x=>_momoEsc(x.name||'')+'　'+_momoEsc(x.oldSku)+' → <b>'+_momoEsc(x.newSku)+'</b>'+(x.by==='name'?'（依商品名稱對到）':'（原廠 '+_momoEsc(x.origin)+'）')).join('<br>')}${sp.tempRename.length>20?'<br>…':''}</div></div><button onclick="momoSyncApplyTempRename('${shop}')" style="padding:4px 12px;border-radius:6px;border:none;background:#10b981;color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">轉成正式品號</button></div>`:'')
+      +(sp.tempPending&&sp.tempPending.length?`<details style="font-size:12px;padding:6px 0;border-top:1px solid #f3f4f6"><summary style="cursor:pointer;color:#5b5fcf"><b>TEMP 商品還沒對到正式品號 ${sp.tempPending.length}</b>（原廠編號、名稱都對不到，例如多入組／組合品；可手動指定）</summary><datalist id="momo-temp-dl-${shop}">${(sp.newItems||[]).slice(0,300).map(x=>'<option value="'+_momoEsc(x.sku)+'">'+_momoEsc(x.name||'')+'</option>').join('')}</datalist><div style="margin-top:6px;line-height:2">${sp.tempPending.slice(0,100).map((x,i)=>{ const id='momo-temp-in-'+shop+'-'+i; return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="min-width:160px">'+_momoEsc(x.name||'')+' <span style="color:#9ca3af">'+_momoEsc(x.sku)+(x.origin?'／原廠 '+_momoEsc(x.origin):'')+'</span></span><input id="'+id+'" list="momo-temp-dl-'+shop+'" placeholder="正式商品編號" style="width:150px;padding:3px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px"><button onclick="momoSyncTempManual(\''+shop+'\',\''+_momoEsc(x.sku)+'\',\''+id+'\')" style="padding:3px 10px;border-radius:6px;border:none;background:#10b981;color:#fff;font-size:12px;cursor:pointer">改成此品號</button></div>'; }).join('')}</div></details>`:'')
       +cat('成本有變動',sp.costChanged,'momoSyncApplyCost','套用成本','#374151')
       +cat('售價/進價有變動',sp.priceChanged,'momoSyncApplyPrice','套用價格','#374151')
       +(sp.priceKept&&sp.priceKept.length?`<details style="font-size:12px;color:#9ca3af;padding:6px 0;border-top:1px solid #f3f4f6"><summary style="cursor:pointer">手動調整過的進價/售價 ${sp.priceKept.length} 筆（<b>不會被這份檔覆蓋</b>；檔案的值跟目前不同，要改請到編輯商品手動改）</summary><div style="max-height:170px;overflow:auto;font-size:11px;line-height:1.7;margin-top:4px;padding-left:8px">${sp.priceKept.slice(0,500).map(x=>'· '+_momoEsc(x.name||'')+' <span style="color:#9ca3af">'+_momoEsc(x.sku)+'</span>　目前 進價 '+_momoEsc(x.oldP)+' / 售價 '+_momoEsc(x.oldS)+'　檔案 進價 '+_momoEsc(x.newP)+' / 售價 '+_momoEsc(x.newS)).join('<br>')}${sp.priceKept.length>500?'<br>…共 '+sp.priceKept.length+' 筆':''}</div></details>`:'')
@@ -28435,7 +28453,7 @@ function momoRenderSyncPreview(shop){
       +momoSyncInactiveNewHtml(sp.newInactive)
       +(sp.noCost.length?`<div style="font-size:12px;color:#f97316;padding:6px 0;border-top:1px solid #f3f4f6">查無成本 ${sp.noCost.length}（莫筆克表沒這些原廠編號，成本不動）：${sp.noCost.slice(0,10).map(x=>x.origin).join('、')}</div>`:'')
       +(sp.notSeen.length?`<details style="font-size:12px;color:#9ca3af;padding:6px 0;border-top:1px solid #f3f4f6"><summary style="cursor:pointer">本次未比對到 ${sp.notSeen.length}（主檔有、這份 MOMO資訊沒有；<b>不會自動改上下架</b>，因為這份檔不一定是完整在架清單）</summary><div style="max-height:170px;overflow:auto;font-size:11px;line-height:1.7;margin-top:4px;padding-left:8px">${sp.notSeen.slice(0,500).map(k=>'· '+_momoEsc(k)).join('<br>')}${sp.notSeen.length>500?'<br>…共 '+sp.notSeen.length+' 筆':''}</div></details>`:'');
-    const clean=!(sp.tempRename&&sp.tempRename.length)&&!sp.costChanged.length&&!sp.priceChanged.length&&!(sp.priceKept&&sp.priceKept.length)&&!sp.nameChanged.length&&!sp.discontinued.length&&!(sp.reactivate&&sp.reactivate.length)&&!(sp.f1102Only&&sp.f1102Only.length)&&!(sp.blankStatus&&sp.blankStatus.length)&&!sp.newItems.length&&!(sp.newInactive&&sp.newInactive.length)&&!sp.noCost.length&&!sp.notSeen.length;
+    const clean=!(sp.tempRename&&sp.tempRename.length)&&!(sp.tempPending&&sp.tempPending.length)&&!sp.costChanged.length&&!sp.priceChanged.length&&!(sp.priceKept&&sp.priceKept.length)&&!sp.nameChanged.length&&!sp.discontinued.length&&!(sp.reactivate&&sp.reactivate.length)&&!(sp.f1102Only&&sp.f1102Only.length)&&!(sp.blankStatus&&sp.blankStatus.length)&&!sp.newItems.length&&!(sp.newInactive&&sp.newInactive.length)&&!sp.noCost.length&&!sp.notSeen.length;
     return `<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;margin-bottom:10px">
       <div style="font-size:13px;font-weight:700;margin-bottom:2px">${s}</div>
       ${clean?'<div style="font-size:12px;color:#10b981">無差異</div>':inner}</div>`;
@@ -37371,7 +37389,7 @@ Object.assign(window, {
   momoAddRecalc,momoAddPpInput,momoAddRevertPp,momoAddOriginLookup,momoAddPickCost,
   momoEditRecalc,momoEditSpInput,momoEditPpInput,momoMoPlusEditRecalc,momoMoPlusDualMargin,momoMoPlusClearPrice,momoMoPlusShowPriceDiffs,momoMoPlusPriceDiffApplyOne,momoMoPlusPriceDiffApplyAll,
   momoUploadFile,momoUploadF1102InvMonth,momoUploadKpiOnly,momoUploadClearJia,momoUploadRemove,momoUploadRemoveJia,momoUploadGenerate,momoUploadApply,momoUploadCancel,momoUploadYiMonth,
-  momoSyncFile,momoSyncRemove,momoSyncGenerate,momoSyncApplyCost,momoSyncApplyPrice,momoSyncApplyName,momoSyncApplyTempRename,momoSyncApplyStatus,momoReconToggle,momoReconSavedModel,momoReconSavedMonths,momoReconAlertFor,momoReconAlertNotify,momoReconAlertItemsJiaYi,momoReconAlertItemsMoPlus,momoSyncApplyNew,momoJumpShop,
+  momoSyncFile,momoSyncRemove,momoSyncGenerate,momoSyncApplyCost,momoSyncApplyPrice,momoSyncApplyName,momoSyncApplyTempRename,momoSyncTempManual,momoSyncApplyStatus,momoReconToggle,momoReconSavedModel,momoReconSavedMonths,momoReconAlertFor,momoReconAlertNotify,momoReconAlertItemsJiaYi,momoReconAlertItemsMoPlus,momoSyncApplyNew,momoJumpShop,
   momoCleanDirtyPeriodKeys,momoMigrateProductsToCollection,momoMigrateS1103ToCollection,momoMigrateOptlogBadKeys,momoFsInvalidFieldKeys,
   momoParseReconcile,momoSplitRevenueToPeriods,momoParseReconcileSummary,momoLoadReconcile,momoSaveReconcile,
   momoMoPlusOrderToPeriod,momoParseMoPlus,momoMoPlusReconcileTotal,momoMoPlusResolveCols,momoBuildMoPlusPlan,
