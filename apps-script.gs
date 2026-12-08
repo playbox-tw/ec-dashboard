@@ -20,7 +20,7 @@ function disableSync() {
     removed++;
   }
   Logger.log('✅ 已刪除 ' + removed + ' 個觸發條件，Sheet 不會再自動同步到 Dashboard。');
-  Logger.log('行銷團隊請直接在 https://kelly83117.github.io/ec-dashboard/ 填寫每日營收。');
+  Logger.log('行銷團隊請直接在 https://playbox-tw.github.io/ec-dashboard/ 填寫每日營收。');
 }
 
 /**

@@ -96,7 +96,8 @@ https://dash.cloudflare.com/sign-up → 用信箱註冊（免費，不需綁網�
 | `LINE_CHANNEL_SECRET` | Secret | Part 1 拿到的 channel secret |
 | `NOTIFY_SECRET` | Secret | 自己想一串長一點的密碼（記下） |
 | `FIREBASE_PROJECT_ID` | Plain text | `yc-dashboard-9aa6c` |
-| `ALLOWED_ORIGIN` | Plain text | `https://kelly83117.github.io` |
+| `ALLOWED_ORIGIN` | Plain text | `https://playbox-tw.github.io` |
+| `DASHBOARD_URL` | Plain text | `https://playbox-tw.github.io/ec-dashboard/`（老闆指派任務 LINE 卡片的「開儀表板」連結） |
 
 全部填完→ 回 Worker 主頁 → **Save and deploy** 一次讓變數生效。
 

@@ -2,7 +2,7 @@
 
 本文件定義「元創數位 · 內部管理系統」的目錄結構與檔案職責。這是一個
 **純前端、無建置流程 (no-build) 的單頁應用 (SPA)**，部署在 GitHub Pages
-（`https://kelly83117.github.io/ec-dashboard/`），後端走 Firebase Firestore。
+（`https://playbox-tw.github.io/ec-dashboard/`），後端走 Firebase Firestore。
 
 所有開發者與 AI 代理在新增功能或重構時，**必須遵守此目錄樹規範**。
 

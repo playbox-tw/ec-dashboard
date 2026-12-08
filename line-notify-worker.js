@@ -15,8 +15,8 @@
  *   FIREBASE_PROJECT_ID   你的 Firestore project id（yc-dashboard-9aa6c）
  *
  * ---- 可選環境變數 ----
- *   ALLOWED_ORIGIN        允許呼叫的網域，預設 https://kelly83117.github.io
- *   DASHBOARD_URL         儀表板網址，預設 https://kelly83117.github.io/ec-dashboard/
+ *   ALLOWED_ORIGIN        允許呼叫的網域，預設 https://playbox-tw.github.io
+ *   DASHBOARD_URL         儀表板網址，預設 https://playbox-tw.github.io/ec-dashboard/
  *
  * ---- Cron 設定 ----
  *   wrangler.toml 或在 Cloudflare 介面 Triggers 加上：
@@ -27,7 +27,7 @@ const FIRESTORE_DOC_PATH = 'app/main';
 
 export default {
   async fetch(request, env) {
-    const ALLOWED_ORIGIN = env.ALLOWED_ORIGIN || 'https://kelly83117.github.io';
+    const ALLOWED_ORIGIN = env.ALLOWED_ORIGIN || 'https://playbox-tw.github.io';
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders(ALLOWED_ORIGIN) });
@@ -299,7 +299,7 @@ async function verifyLineSignature(body, signature, secret) {
 // Flex Message：任務指派卡片（帶「✓ 標記完成」按鈕）
 // ======================================================================
 function buildTaskAssignedFlex(task, env) {
-  const dashboardUrl = env.DASHBOARD_URL || 'https://kelly83117.github.io/ec-dashboard/';
+  const dashboardUrl = env.DASHBOARD_URL || 'https://playbox-tw.github.io/ec-dashboard/';
   const dueText = task.due ? task.due.replace(/-/g, '/') : '無';
   const assigneeText = task.assignee || '全體';
   return {
