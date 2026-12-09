@@ -249,13 +249,17 @@ async function caseB(SRC, fmt, order, k){
       const WB=world(BASE); const TB=WB.makeTab(); TB.ctx.Store._profitMem=JSON.parse(JSON.stringify(T.ctx.Store._profitMem));
       const PB=TB.run('momoBuildSyncPlan')(parsed).shops['甲配'];
       ok(JSON.stringify(PB.newItems.map(x=>x.sku))==='["2","3","4","5"]', '[改前] 一鍵新增會帶進 3、4（證明漏洞）');
-      const strip=o=>{ const c=Object.assign({},o); delete c.newInactive; return c; };
+      // 改版後新增的計畫欄位（基準 d8f7a75 沒有）：priceKept（b71ccd0 人工改價不蓋回）、tempRename（0a0c2b4）、tempPending（224d02a）。
+      //   比對時排除；這些情境沒有人工改價紀錄、沒有 TEMP 商品，所以三個都必須是空陣列。新行為本身這支沒測。
+      const NEW_KEYS=['newInactive','priceKept','tempRename','tempPending'];
+      const strip=o=>{ const c=Object.assign({},o); NEW_KEYS.forEach(k=>delete c[k]); return c; };
+      const newEmpty=o=>['priceKept','tempRename','tempPending'].every(k=>Array.isArray(o[k]) && o[k].length===0);
       const pbOnlyActive=Object.assign({},PB,{newItems:PB.newItems.filter(x=>x.status==='進行'), noCost:PB.noCost.filter(x=>['2','5','1'].includes(x.sku))});
-      ok(JSON.stringify(strip(P))===JSON.stringify(pbOnlyActive), '其他欄位（成本／價格／名稱／上下架／未比對到）跟改前完全相同');
-      // 沒有不建檔品號時，整份計畫跟改前逐字相同（只多一個空陣列）
+      ok(newEmpty(P) && JSON.stringify(strip(P))===JSON.stringify(strip(pbOnlyActive)), '其他欄位（成本／價格／名稱／上下架／未比對到）跟改前完全相同（priceKept／tempRename／tempPending 是空陣列）');
+      // 沒有不建檔品號時，整份計畫跟改前逐字相同（只多幾個空陣列）
       const info2={products:{甲配:{'1':info.products.甲配['1'],'2':info.products.甲配['2']},乙配:{}},unknownWarehouse:[]};
       const a2=T.run('momoBuildSyncPlan')({info:info2,cost:parsed.cost}), b2=TB.run('momoBuildSyncPlan')({info:info2,cost:parsed.cost});
-      ['甲配','乙配'].forEach(s=>{ ok(a2.shops[s].newInactive.length===0 && JSON.stringify(strip(a2.shops[s]))===JSON.stringify(b2.shops[s]), '全是進行：'+s+' 計畫跟改前逐字相同'); });
+      ['甲配','乙配'].forEach(s=>{ ok(a2.shops[s].newInactive.length===0 && newEmpty(a2.shops[s]) && JSON.stringify(strip(a2.shops[s]))===JSON.stringify(strip(b2.shops[s])), '全是進行：'+s+' 計畫跟改前逐字相同（新欄位是空陣列）'); });
     }
     const html=T.run('momoSyncInactiveNewHtml')(P.newInactive);
     ok(/已下架、不建檔（2 筆）/.test(html) && !/style=/.test(html) && !/<input|<button|onclick/.test(html), '預覽區塊：標題筆數、沒有 inline style、沒有勾選或按鈕');
