@@ -1518,6 +1518,15 @@ try {
     }
   };
 
+  // QUOTA_ERR_BEGIN（#594）額度用完（Spark 方案每日讀／寫上限，HTTP 429）。純函式，scripts/insight-quota-msg.test.cjs 會抽出來測。
+  //   ⚠ getDocFromServer 遇到額度用完通常被 SDK 包成 'unavailable'（client is offline），這支認不出來，那種情況照舊。
+  const isQuotaError = (e) => {
+    if (!e) return false;
+    if (String(e.code || '') === 'resource-exhausted') return true;
+    return /RESOURCE_EXHAUSTED|quota exceeded|\b429\b/i.test(String(e.message || e));
+  };
+  // QUOTA_ERR_END
+
   window.__cloudInsightByShop = {
     shops: INSIGHT_SHOPS,
     forKey: (key) => {
@@ -1566,11 +1575,18 @@ try {
       };
       const TIMEOUT_MS = 15000;
       const ABORT_MSG = 'updateNoteTx: 已逾時，不再重跑';
+      const QUOTA_MSG = 'updateNoteTx: 雲端額度用完，不再重跑';
       let aborted = false;
+      let quotaHit = false;   // #594：交易讀取碰到額度用完（SDK 會當成可重試、跑 5 輪；這裡第 1 輪就停）
       const work = runTransaction(db, async (tx) => {
         // 逾時後的下一輪：丟非 FirebaseError → SDK 不重試（transaction_runner 的 isRetryableTransactionError）
         if (aborted) throw new Error(ABORT_MSG);
-        const snap = await tx.get(ref);
+        let snap;
+        try { snap = await tx.get(ref); }
+        catch (e) {
+          if (isQuotaError(e)) { quotaHit = true; throw new Error(QUOTA_MSG); }   // 同上：非 FirebaseError → 不重跑
+          throw e;
+        }
         if (!snap.exists()) return result({ error: 'doc-missing' });
         const notes = snap.get(new FieldPath(notesKey));
         if (notes !== undefined && (!notes || typeof notes !== 'object' || Array.isArray(notes))) {
@@ -1593,15 +1609,17 @@ try {
         return result(Object.assign(out, { ok: true }));
       }).catch(e => {
         if (e && e.message === ABORT_MSG) return result({ error: 'timeout', unknown: true });
+        // #594：額度用完 → 請求被拒、沒有寫入（不是「未確認」），畫面要說額度、不說網路
+        if (quotaHit || isQuotaError(e)) { console.warn('[updateNoteTx] 雲端額度用完', e); return result({ error: 'quota', quota: true }); }
         console.warn('[updateNoteTx] 交易失敗', e);
         // 網路類錯誤（SDK 視為非永久性）可能發生在 commit 已送出之後 → 標 unknown
         const code2 = (e && e.code) || 'unknown';
-        const transient = ['unavailable', 'deadline-exceeded', 'unknown', 'cancelled', 'internal', 'resource-exhausted', 'unauthenticated'];
+        const transient = ['unavailable', 'deadline-exceeded', 'unknown', 'cancelled', 'internal', 'unauthenticated'];   // #594：resource-exhausted 改走上面的 quota
         return result({ error: 'tx-error:' + code2, unknown: transient.indexOf(code2) >= 0 });
       });
       let timer = null;
       const timeout = new Promise(res => {
-        timer = setTimeout(() => { aborted = true; res(result({ error: 'timeout', unknown: true })); }, TIMEOUT_MS);
+        timer = setTimeout(() => { aborted = true; res(quotaHit ? result({ error: 'quota', quota: true }) : result({ error: 'timeout', unknown: true })); }, TIMEOUT_MS);
       });
       try { return await Promise.race([work, timeout]); }
       finally { clearTimeout(timer); }

@@ -2629,6 +2629,15 @@ function _insNoteApplyOps(entry, ops) {
 // 回傳 { level, text, ms, success, keepDraft, refresh }：level 是 showToast 的 type（null = 不提示）；
 //   success = 雲端已是期望狀態；keepDraft = 輸入框 / 草稿要保留；refresh = 用 r.entry（雲端目前內容）刷新彈窗。
 // r 是 undefined = 被唯讀角色防護或本機測試防護擋下（唯讀防護自己會跳提示）→ 這裡不再提示、保留輸入。
+// #594：r.quota = 雲端額度用完（請求被拒、確定沒寫入）。額度在美西午夜重算＝台灣下午 4 點（美國夏令時間 3 點），所以寫「3～4 點」。
+//   刪除沒有內容要保留，第二句改成「再按一次刪除」；編輯失敗後那一列會還原成原文（既有行為），所以只說「請再改一次」；
+//   長期備註框的字會留著，才說「內容還在視窗裡」。
+const INS_NOTE_QUOTA_MSG = Object.freeze({
+  add: '雲端今天的使用量已滿，這筆沒有存進去。通常台灣時間下午 3～4 點恢復，恢復後再按一次就好（不用重新整理，內容還在）。',
+  edit: '雲端今天的使用量已滿，這次沒有存進去。通常台灣時間下午 3～4 點恢復，恢復後請再改一次。',
+  text: '雲端今天的使用量已滿，這次沒有存進去。通常台灣時間下午 3～4 點恢復，恢復後再按一次就好。內容還在視窗裡，請先不要關。',
+  remove: '雲端今天的使用量已滿，這筆沒有刪掉。通常台灣時間下午 3～4 點恢復，恢復後再按一次刪除就好。',
+});
 function _insNoteResultMsg(r, kind, ctx) {
   const short = (s, n) => { const t = String(s || ''); return t.length > n ? t.slice(0, n) + '…' : t; };
   const hasText = kind === 'text' || kind === 'add+text';
@@ -2644,6 +2653,10 @@ function _insNoteResultMsg(r, kind, ctx) {
       ? `長期備註剛被別人改過（雲端：『${short(r.entry && r.entry.text, 40)}』）。你的內容還在輸入框，再離開一次輸入框就會以你的為準`
       : '這筆紀錄剛剛被別人改過或刪除，畫面已更新為最新內容，請再確認一次';
     return { level: 'error', text, ms: 6000, success: false, keepDraft: true, refresh: true };
+  }
+  if (r.quota) {
+    const text = isAdd ? INS_NOTE_QUOTA_MSG.add : kind === 'remove' ? INS_NOTE_QUOTA_MSG.remove : kind === 'text' ? INS_NOTE_QUOTA_MSG.text : INS_NOTE_QUOTA_MSG.edit;
+    return { level: 'error', text, ms: 10000, success: false, keepDraft: true, refresh: false };
   }
   if (r.unknown) {
     const text = isAdd
