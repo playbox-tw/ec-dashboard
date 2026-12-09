@@ -2672,7 +2672,9 @@ function _insNoteResultMsg(r, kind, ctx) {
   const err = String(r.error || '');
   const reason = REASON[err] || (err.indexOf('tx-error:') === 0 ? '雲端錯誤 ' + err.slice(9) : (err || '未知錯誤'));
   const admin = ['doc-missing', 'notes-not-map', 'apply-error', 'apply-bad-result'].indexOf(err) >= 0 ? '，請通知管理員' : '';
-  return { level: 'error', text: `儲存失敗（${reason}），內容已保留，請稍後再試${admin}`, ms: 6000, success: false, keepDraft: true, refresh: false };
+  // #599：編輯失敗後那一列會還原成原文（既有行為），所以編輯不說「內容已保留」
+  const tail = kind === 'edit' ? '這次沒有存進去，請稍後再改一次' : '內容已保留，請稍後再試';
+  return { level: 'error', text: `儲存失敗（${reason}），${tail}${admin}`, ms: 6000, success: false, keepDraft: true, refresh: false };
 }
 
 // 新增的草稿：{ [`${shop}|${code}`]: { addText, opId } }。沒確認（失敗 / 未確認）的輸入重按時沿用同一個 opId，
