@@ -344,6 +344,18 @@ eq(P.CUP_BUYOUT_MAP_SEED, { '522244896536552': 'A04-10', '522244896538361': 'H36
   [['好麻吉', '2026-10'], ['玩樂', ''], ['買斷', '2026-11'], ['a/b\\c:d*e?f"g<h>i|j', '2026-09'], ['好麻吉', undefined]].forEach(([l, m]) => {
     const A = [], Bl = []; W(fake(A))([[1, 'x']], l, m); OLD_write(fake(Bl), [[1, 'x']], l, m); eq(A, Bl, 'cupXlsxWrite 跟抽出前一樣：' + l + ' ' + m); });
   ok(/\/\[\\\\\/:\*\?"<>\|\]\/g/.test(body), 'cupXlsxWrite 的檔名過濾字元跟商城原本一樣');
+  // #579：第 4 個參數 cols 有傳才設 !cols；沒傳（或空陣列）跟抽出前逐字相同
+  { const C = [18, 40].map(w => ({ wch: w }));
+    const A = [], Bl = []; W(fake(A))([[1, 'x']], '買斷', '2026-11', C); OLD_write(fake(Bl), [[1, 'x']], '買斷', '2026-11');
+    const got = JSON.parse(A[0])[0].s[0][1];
+    eq(got['!cols'], C, '#579 有傳 cols ⇒ ws 有 !cols');
+    delete got['!cols']; const old = JSON.parse(Bl[0]);
+    eq([{ s: [['酷澎淨利', got]] }, JSON.parse(A[0])[1]], old, '#579 有傳 cols ⇒ 除了 !cols 其他跟抽出前一樣');
+    [undefined, null, []].forEach(c => { const A2 = [], B2 = []; W(fake(A2))([[1, 'x']], '好麻吉', '2026-11', c); OLD_write(fake(B2), [[1, 'x']], '好麻吉', '2026-11');
+      eq(A2, B2, '#579 cols＝' + JSON.stringify(c) + ' ⇒ 跟抽出前逐字相同（沒有 !cols）'); }); }
+  ok(src.includes("cupXlsxWrite(aoa, '買斷', month, [18,40,8,12,12,12,10,10,10,10,10,14].map(w=>({wch:w})));"), '#579 買斷匯出傳 12 欄欄寬');
+  ok(src.split('\n').filter(l => /cupXlsxWrite\(/.test(l) && !/^function /.test(l)).length === 2, '#579 cupXlsxWrite 只有商城、買斷兩個呼叫點');
+  ok(!/\n\s*\}\s*\n/.test(body.slice(0, -3)), '#579 cupXlsxWrite 本體沒有單獨一行的 }');
 }
 
 // ── 10. 塊 3：KPI 從帳單帶入（coupangBuyoutKpiFromBill）＋接線的靜態檢查 ──

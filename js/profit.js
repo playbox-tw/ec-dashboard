@@ -18189,6 +18189,38 @@ function momoLoadProducts(shop){
 }
 const MOMO_DOC_WARN_KB=700;   // Firestore 單 doc 1MB 上限；此 doc 每月長 periods → 700KB 預警（撞牆前遷移比撞牆後便宜）。2026-11-19 起彈窗只有管理員看得到，其他人只留 console
 function _momoIsAdminUser(){ try{ return !!(window.App&&App.currentUser&&App.currentUser.role==='admin'); }catch(e){ return false; } }
+/* ═══ MOMO-CAP-NOTICE-PURE-BEGIN：存檔時的容量提示（#587，2026-12-11）純函式，node 測試用標記抽取 ═══
+   只是提醒、不擋任何東西；擋推送的是下面 MOMO-DOC-CAP 的 95% 防線（量的是合併後要推的內容，數字可能跟這裡差一點）。 */
+const MOMO_DOC_NOTICE_RATIO=0.80;                 // 本機商品資料用 Firestore 規則量（__momoDocMeasure）超過 80% ⇒ 提示管理員
+const MOMO_CAP_WARN_DAY_KEY='ec.momoCapWarnDay';  // { 店: 'YYYY-MM-DD'（台灣日期） }，直接寫 localStorage、不經 Store、不上雲（同 ec.lsWarnDay）
+// m＝__momoDocMeasure 的結果 { bytes, limit }（量不到給 null）；jsonBytes＝JSON 長度量法（量不到時才用，門檻 warnKb）。
+// 回 { over, via:'measure'|'json', pct（measure 才有，一位小數）, kb（json 才有） }
+function momoCapNoticeLevel(m, jsonBytes, ratio, warnKb){
+  if(m&&typeof m.bytes==='number'&&isFinite(m.bytes)&&m.limit>0){
+    const r=m.bytes/m.limit; return { over:r>ratio, via:'measure', pct:Math.round(r*1000)/10, kb:null };
+  }
+  const kb=(typeof jsonBytes==='number'&&isFinite(jsonBytes))?jsonBytes/1024:0;
+  return { over:kb>warnKb, via:'json', pct:null, kb:Math.round(kb) };
+}
+// 今天（台灣日期）這個通路還沒跳過 ⇒ true。saved＝localStorage 那份 { 店: 日期 }（讀不懂給 {}）；mem＝這個分頁的記憶體旗標（寫不進 localStorage 時靠它）
+function momoCapNoticeDue(shop, today, saved, mem){
+  if(!today) return true;
+  if(saved&&typeof saved==='object'&&saved[shop]===today) return false;
+  if(mem&&typeof mem==='object'&&mem[shop]===today) return false;
+  return true;
+}
+// 彈窗內文（label＝momoShopDisplay(shop)）
+function momoCapNoticeText(label, lv){
+  const head=lv.via==='measure'?(label+' 商品資料已用 '+lv.pct+'%。'):(label+' 商品資料約 '+lv.kb+'KB（量不到雲端用量，改用本機估算）。');
+  return head+'目前存檔同步正常，請通知 Keani 安排清理。';
+}
+/* ═══ MOMO-CAP-NOTICE-PURE-END ═══ */
+// 台灣日期 'YYYY-MM-DD'（容量提示一天一次用；app.js 的 __lsTaipeiDay 是模組私有，這裡另寫一支）
+function _momoCapTaipeiDay(){
+  try{ const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()); const g=t=>(p.find(x=>x.type===t)||{}).value; return g('year')+'-'+g('month')+'-'+g('day'); }catch(e){ return ''; }
+}
+const _momoCapWarnMem={};   // { 店: 日期 }：同分頁同日不重跳（ec.momoCapWarnDay 寫不進去時靠它）
+function _momoCapWarnSaved(){ try{ const o=JSON.parse(localStorage.getItem(MOMO_CAP_WARN_DAY_KEY)||'{}'); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }catch(e){ return {}; } }
 /* ═══ MOMO-DOC-CAP-PURE-BEGIN：推 momo_products 前的單檔上限防線（2026-11-19）純函式，node 測試用標記抽取 ═══ */
 // 合併結果寫上去的實際大小（Firestore 規則，firebase.js __momoDocMeasure）超過這個比例 ⇒ 不推、dirty 保留。
 const MOMO_DOC_BLOCK_RATIO=0.95;
@@ -18220,15 +18252,21 @@ function momoSaveProducts(shop,products){
     return false;
   }
   const _json=JSON.stringify(products);
-  // ⚠ 寫入前大小監控（畫面警告、非只 console）：超 700KB 即提醒精簡/分片，別再塞非必要欄位
-  try{ const _kb=(new TextEncoder().encode(_json).length)/1024; if(_kb>MOMO_DOC_WARN_KB){
-    const msg='⚠ '+shop+' 商品資料 '+_kb.toFixed(0)+'KB，已過 '+MOMO_DOC_WARN_KB+'KB 警戒（Firestore 單 doc 上限 1MB、每月還會長）→ 需精簡欄位或分片，勿再塞非必要資料。';
+  // ⚠ 寫入前容量提示（#587）：用 Firestore 規則量（__momoDocMeasure）超過 80% ⇒ console（所有人）＋黃色彈窗（只有管理員、同通路同台電腦一天一次）。
+  //   量不到（__momoDocMeasure 不存在或失敗）⇒ 退回 JSON 長度量法＋MOMO_DOC_WARN_KB。只是提醒，不擋存檔、不擋推送（擋推送的是 _momoDocCapGuard）。
+  try{ let _m=null; try{ if(typeof window.__momoDocMeasure==='function') _m=window.__momoDocMeasure(shop, products); }catch(e){ _m=null; }
+    const _lv=momoCapNoticeLevel(_m, _m?null:new TextEncoder().encode(_json).length, MOMO_DOC_NOTICE_RATIO, MOMO_DOC_WARN_KB);
+    if(_lv.over){
+    const msg=momoCapNoticeText(momoShopDisplay(shop), _lv);
     try{ console.error('%c[MOMO size] '+msg,'color:#dc2626;font-weight:700'); }catch{}
-    if(_momoIsAdminUser()){   // 非管理員：不跳彈窗、不跳 toast，只留上面那行 console
-    try{ if(typeof showToast==='function') showToast(msg,'error'); }catch{}
-    try{ if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'商品資料接近容量上限',message:msg+'\n\n（此警告在每次寫入超過 '+MOMO_DOC_WARN_KB+'KB 時出現）',kind:'error'}); }catch{}
+    if(_momoIsAdminUser()){   // 非管理員：不跳彈窗，只留上面那行 console
+      const _today=_momoCapTaipeiDay();
+      if(momoCapNoticeDue(shop, _today, _momoCapWarnSaved(), _momoCapWarnMem)){
+        if(_today){ _momoCapWarnMem[shop]=_today; try{ const o=_momoCapWarnSaved(); o[shop]=_today; localStorage.setItem(MOMO_CAP_WARN_DAY_KEY, JSON.stringify(o)); }catch(e){} }   // 記不進去 ⇒ 只靠記憶體旗標
+        try{ if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'商品資料接近容量上限',message:msg,kind:'warn',dedupeKey:'momo-cap-notice|'+shop}); }catch{}
+      }
     }
-    try{ window.__momoSizeWarn={shop, kb:Math.round(_kb), at:Date.now()}; }catch{}
+    try{ window.__momoSizeWarn={shop, pct:_lv.pct, kb:_lv.kb, via:_lv.via, at:Date.now()}; }catch{}
   } else { try{ if(window.__momoSizeWarn&&window.__momoSizeWarn.shop===shop) delete window.__momoSizeWarn; }catch{} } }catch(e){}
   // last-pushed 模型（2026-09-08 取代 A0 品號註冊表）：dirty 純即時算 diff(本機, 上次成功推的版本)，
   //   【不】在存檔時標任何品號註冊表 → 少一套狀態。改回原值＝下次算 diff 自動不 dirty。
@@ -29564,7 +29602,8 @@ function cupBuyExportExcel(){
         r.unitCost==null?'':r.unitCost, miss||r.cost, miss||Math.round(r.net), miss?'':pct(r.rate), r.poCount, stat[r.status]]; }),
     ['合計', T.skuCount+' 個 SKU', T.qty, '', T.untaxed, '', '', T.cost, Math.round(T.net), pct(T.rate), T.poCount, (T.noMap+T.noCost)?('不含 '+(T.noMap+T.noCost)+' 個缺對照／缺成本'):''],
   ];
-  cupXlsxWrite(aoa, '買斷', month);
+  // #579 欄寬：A 項目／酷澎 SKU、B 數值／品名、C 件數、D 含稅單價、E 未稅營收、F 原廠編號、G 單位成本、H 成本、I 淨利、J 淨利率、K PO 張數、L 狀態
+  cupXlsxWrite(aoa, '買斷', month, [18,40,8,12,12,12,10,10,10,10,10,14].map(w=>({wch:w})));
 }
 // 本機測試（只在 localhost／127.0.0.1 定義）：__cupBuyoutMock(true|'readback-fail'|'readback-error'|'blocked'|false)
 //   把 window.__cloudCoupangBuyout 換成記憶體版（getDoc／subscribe／writePaths），寫入只改記憶體；畫面上方顯示「模擬模式」橫幅。
@@ -33173,8 +33212,9 @@ function cupRateTone(v){ if(v==null) return ''; return (v*100)>=25?'good':((v*10
 const CUP_RATE_TONE_COLOR={ good:'#10b981', bad:'#dc2626', mid:'#374151' };
 /* ═══ CUP-SHARED-PURE-END ═══ */
 // 匯出 Excel 寫檔（商城、買斷共用）：工作表「酷澎淨利」，檔名「酷澎_{名稱}_{YYYY-MM}_淨利.xlsx」
-function cupXlsxWrite(aoa, label, month){
-  const ws=XLSX.utils.aoa_to_sheet(aoa); const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '酷澎淨利');
+//   cols（選用，#579）＝欄寬 [{wch}]；有傳才設 ws['!cols']。商城不傳 ⇒ 跟加這個參數前逐字相同；目前只有買斷傳。
+function cupXlsxWrite(aoa, label, month, cols){
+  const ws=XLSX.utils.aoa_to_sheet(aoa); if(Array.isArray(cols)&&cols.length) ws['!cols']=cols; const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '酷澎淨利');
   const safe=String(label).replace(/[\\/:*?"<>|]/g,''); XLSX.writeFile(wb, '酷澎_'+safe+'_'+(month||'')+'_淨利.xlsx');
 }
 // 總表本體：載入選定月份的報表 → live 補成本 → KPI(較上期) → 費率規則 → 缺成本 chip → 退貨橫幅 → 表格
