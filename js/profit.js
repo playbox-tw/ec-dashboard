@@ -29602,7 +29602,8 @@ function cupBuyExportExcel(){
         r.unitCost==null?'':r.unitCost, miss||r.cost, miss||Math.round(r.net), miss?'':pct(r.rate), r.poCount, stat[r.status]]; }),
     ['合計', T.skuCount+' 個 SKU', T.qty, '', T.untaxed, '', '', T.cost, Math.round(T.net), pct(T.rate), T.poCount, (T.noMap+T.noCost)?('不含 '+(T.noMap+T.noCost)+' 個缺對照／缺成本'):''],
   ];
-  cupXlsxWrite(aoa, '買斷', month);
+  // #579 欄寬：A 項目／酷澎 SKU、B 數值／品名、C 件數、D 含稅單價、E 未稅營收、F 原廠編號、G 單位成本、H 成本、I 淨利、J 淨利率、K PO 張數、L 狀態
+  cupXlsxWrite(aoa, '買斷', month, [18,40,8,12,12,12,10,10,10,10,10,14].map(w=>({wch:w})));
 }
 // 本機測試（只在 localhost／127.0.0.1 定義）：__cupBuyoutMock(true|'readback-fail'|'readback-error'|'blocked'|false)
 //   把 window.__cloudCoupangBuyout 換成記憶體版（getDoc／subscribe／writePaths），寫入只改記憶體；畫面上方顯示「模擬模式」橫幅。
@@ -33211,8 +33212,9 @@ function cupRateTone(v){ if(v==null) return ''; return (v*100)>=25?'good':((v*10
 const CUP_RATE_TONE_COLOR={ good:'#10b981', bad:'#dc2626', mid:'#374151' };
 /* ═══ CUP-SHARED-PURE-END ═══ */
 // 匯出 Excel 寫檔（商城、買斷共用）：工作表「酷澎淨利」，檔名「酷澎_{名稱}_{YYYY-MM}_淨利.xlsx」
-function cupXlsxWrite(aoa, label, month){
-  const ws=XLSX.utils.aoa_to_sheet(aoa); const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '酷澎淨利');
+//   cols（選用，#579）＝欄寬 [{wch}]；有傳才設 ws['!cols']。商城不傳 ⇒ 跟加這個參數前逐字相同；目前只有買斷傳。
+function cupXlsxWrite(aoa, label, month, cols){
+  const ws=XLSX.utils.aoa_to_sheet(aoa); if(Array.isArray(cols)&&cols.length) ws['!cols']=cols; const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '酷澎淨利');
   const safe=String(label).replace(/[\\/:*?"<>|]/g,''); XLSX.writeFile(wb, '酷澎_'+safe+'_'+(month||'')+'_淨利.xlsx');
 }
 // 總表本體：載入選定月份的報表 → live 補成本 → KPI(較上期) → 費率規則 → 缺成本 chip → 退貨橫幅 → 表格
