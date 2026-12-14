@@ -919,7 +919,7 @@ try {
           if (changedShops.size > 0) {
             console.log('[profits collection] 收到更新，影響賣場：', [...changedShops]);
             // 只 dispatch profitDataReady（精準更新），不呼叫 App.render()（全頁重繪）——比照上面 app/profit 訂閱的做法。
-            //   profitDataReady 的監聽者已完整重繪受影響的蝦皮賣場（onMonthChange/_applyLatestPeriod + renderSummary + 修 tab），足夠。
+            //   profitDataReady 的監聽者已完整重繪受影響的蝦皮賣場（onMonthChange/_applyLatestPeriod + 蝦皮總表 shpOvRedrawIfActive + 修 tab），足夠。
             //   ⚠ 不要加回 App.render()：它會 viewOffice 重建整個淨利表 HTML，把使用者當前在 MOMO/酷澎 的選擇清掉、彈回蝦皮預設；
             //   快照頻繁時（多人同步）會不斷把人踢出 MOMO/酷澎（2026-07-28 實際發生）。兩條訂閱都不 render 是刻意一致，不是漏改。
             window.dispatchEvent(new CustomEvent('profitDataReady', {detail:{changedShops:[...changedShops]}}));
@@ -1261,7 +1261,7 @@ try {
       });
     };
 
-    // ══ 蝦皮組：profits collection + aff_rpt（個別蝦皮賣場淨利表 / 聯盟行銷分頁；蝦皮總表只吃 boot 的 _summary_v1、不需這組）══
+    // ══ 蝦皮組：profits collection + aff_rpt（個別蝦皮賣場淨利表 / 聯盟行銷分頁；蝦皮總表（2026-12-14 起是四家通路總覽）也讀這組的報表，renderSummary 一開始就呼叫 __loadShopeeSubs）══
     window.__loadShopeeSubs = () => {
       if (window.__loadedSubGroups.has('shopee')) return;
       window.__loadedSubGroups.add('shopee');
@@ -2236,8 +2236,8 @@ try {
   //     __loadMomoCostSub ── 只有 momo_cost_by_origin（#531）。觸發：profit.js momoCostEnsureCloud（酷澎、PChome、KPI 帶入）、__loadMomoSubs。
   //   各組 __loadedSubGroups(Set) 守衛：只訂一次、切頁/切回不重訂；四組到齊才把相容旗標 __heavyProfitSubsLoaded 設 true。
   //   保留 __loadHeavyProfitSubs shim（一次載滿四組）僅為相容/除錯，正常流程不再呼叫。
-  //   ⚠ 洞察/首頁/蝦皮總表/KPI月結不需任何重量級組：洞察讀 app/profit（本檔 boot 立即訂的當月 doc）ec_notes、
-  //     首頁 dashboard 讀 app/main platforms、蝦皮總表讀 boot 的 _summary_v1、KPI月結讀 getKpiRows——皆 boot 已載。
+  //   ⚠ 洞察/首頁/KPI月結不需任何重量級組（蝦皮總表 2026-12-14 起要蝦皮組，見上方蝦皮組註解）：洞察讀 app/profit（本檔 boot 立即訂的當月 doc）ec_notes、
+  //     首頁 dashboard 讀 app/main platforms、KPI月結讀 getKpiRows——皆 boot 已載。
 } catch (e) {
   console.error('Firebase init failed:', e);
 }
