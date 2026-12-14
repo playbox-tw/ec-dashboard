@@ -10702,6 +10702,189 @@ function _bindBatchSel(shop){
   });
 }
 
+/* ═══ SHP-OV-PURE-BEGIN：蝦皮｜總表（通路總覽）資料層純函式（2026-12-14 第 1 塊；照酷澎 CUP-OV-PURE）。不碰 DOM／Store／localStorage，node 測試用標記抽取 ═══
+   口徑＝淨利表：四家（不含測試通路），金額直接加報表存好的值（rev、gross、adsFee、platFee、pureProfit、qty），不用目前費率重算；比率合計後再算。
+   一家一個月：有 full（整月）就只用整月；沒有就把 first＋second 逐品號加總；只有其中一份也照加，但 source 會標出來。
+   用到的外部名稱：momoMoney、_momoEsc（產生建議文字）。 */
+const SHP_OV_SHOPS=['好麻吉','玩樂','森之旅','維克'];   // 同 SUMMARY_SHOPS（不含測試通路）；寫死是為了 node 測試抽得出來
+const SHP_OV_HALF_TXT={full:'整月',halves:'上半＋下半',first:'上半月','first-only':'只有上半月',second:'下半月','second-only':'只有下半月',none:'沒有報表'};
+function shpOvPrevMonth(ym){ const y=+String(ym).slice(0,4), m=+String(ym).slice(5,7); if(!(y>2000)||!(m>=1&&m<=12)) return null; const t=y*12+(m-1)-1; return Math.floor(t/12)+'-'+String(t%12+1).padStart(2,'0'); }
+// 一家一月合併。rep＝{ full, first, second }：各是那一份報表的 built 陣列（沒有＝null／undefined／空陣列）。
+//   回 { source:'full'|'halves'|'first-only'|'second-only'|'none', used:['full']|['first','second']…, rows:[逐品號], stockFrom:'full'|'second'|'first'|null }
+//   rows 每列：{ code, name, qty, rev, gross, adsFee, platFee, pureProfit, fromMobic, stock }
+//     stock＝stockFrom 那一份報表裡同品號、fromMobic:true 那列的值（給規則 4 斷貨用）；那份沒有這個品號或不是 fromMobic ⇒ null（不判）。
+function shpOvMergeMonth(rep){
+  const has=a=>Array.isArray(a)&&a.length>0;
+  const R=rep||{};
+  let used;
+  if(has(R.full)) used=['full'];
+  else used=['first','second'].filter(h=>has(R[h]));
+  const source=!used.length?'none':(used[0]==='full'?'full':(used.length===2?'halves':used[0]+'-only'));
+  const stockFrom=!used.length?null:used[used.length-1];   // 整月＝full；有下半＝second；只有上半＝first
+  const by={}, order=[];
+  used.forEach(h=>R[h].forEach(r=>{
+    if(!r) return;
+    const k=String(r.code==null?'':r.code).trim(); if(!k) return;
+    let e=by[k];
+    if(!e){ e=by[k]={ code:k, name:'', qty:0, rev:0, gross:0, adsFee:0, platFee:0, pureProfit:0, fromMobic:false, stock:null }; order.push(k); }
+    if(!e.name&&r.name) e.name=String(r.name);
+    e.qty+=Number(r.qty)||0; e.rev+=Number(r.rev)||0; e.gross+=Number(r.gross)||0;
+    e.adsFee+=Number(r.adsFee)||0; e.platFee+=Number(r.platFee)||0; e.pureProfit+=Number(r.pureProfit)||0;
+    if(r.fromMobic===true) e.fromMobic=true;
+  }));
+  if(stockFrom) R[stockFrom].forEach(r=>{
+    if(!r||r.fromMobic!==true) return;   // fromMobic:false 的列 stock 固定 0，不是真的 0
+    const k=String(r.code==null?'':r.code).trim(), e=by[k];
+    if(e&&r.stock!=null&&r.stock!==''&&isFinite(Number(r.stock))) e.stock=Number(r.stock);
+  });
+  return { source, used, stockFrom, rows:order.map(k=>by[k]) };
+}
+// 一家合計（或任何一批列）。比率是百分數（%），營收 ≤ 0 ⇒ null。
+function shpOvTotals(rows){
+  const t={ rev:0, gross:0, ads:0, plat:0, pure:0, qty:0 };
+  (rows||[]).forEach(r=>{ if(!r) return; t.rev+=Number(r.rev)||0; t.gross+=Number(r.gross)||0; t.ads+=Number(r.adsFee)||0; t.plat+=Number(r.platFee)||0; t.pure+=Number(r.pureProfit)||0; t.qty+=Number(r.qty)||0; });
+  return shpOvRates(t);
+}
+function shpOvRates(t){
+  const rev=t.rev;
+  return Object.assign(t, { pureRate:rev>0?t.pure/rev*100:null, adsRate:rev>0?t.ads/rev*100:null, grossRate:rev>0?t.gross/rev*100:null });
+}
+// 四家合計：list＝[{ has, totals }]；只加 has 的。沒有任何一家有資料 ⇒ has:false。
+function shpOvSumShops(list){
+  const t={ rev:0, gross:0, ads:0, plat:0, pure:0, qty:0 }; let has=false;
+  (list||[]).forEach(x=>{ if(!x||!x.has||!x.totals) return; has=true; ['rev','gross','ads','plat','pure','qty'].forEach(k=>{ t[k]+=Number(x.totals[k])||0; }); });
+  return Object.assign(shpOvRates(t), { has });
+}
+// 比上月：金額＝變化 %（上月 > 0 才算，不然 null）；比率＝pp 差（兩邊都有才算）。
+function shpOvCmp(cur, prev){
+  if(!cur||!prev) return null;
+  const pct=(a,b)=>(b>0&&isFinite(a))?(a-b)/b*100:null;
+  const pp=(a,b)=>(a!=null&&b!=null)?a-b:null;
+  return { rev:pct(cur.rev,prev.rev), gross:pct(cur.gross,prev.gross), ads:pct(cur.ads,prev.ads), pure:pct(cur.pure,prev.pure), qty:pct(cur.qty,prev.qty),
+    pureRatePp:pp(cur.pureRate,prev.pureRate), adsRatePp:pp(cur.adsRate,prev.adsRate), grossRatePp:pp(cur.grossRate,prev.grossRate) };
+}
+// 各家分析（規則 1、2、3、4、B；蝦皮不做規則 5 缺成本）。每條最多一則、依影響金額排序、只取前 2 則。
+//   cur／prev＝shpOvMergeMonth 的結果（prev 可為 null）。
+//   opt＝{ cfg:MOMO_ANALYSIS_CFG, badAdsMaxH:目前生效的低效廣告門檻（%）, incomplete:本月未完, isLatest:這個月是這家最新有報表的月份 }
+//   規則 3 只在本月與上月都是完整的一個月（source 是 full 或 halves）、而且本月已結束時產出。
+//   counts＝各規則的筆數與金額（不受「只取前 2 則」影響；驗收與 node 測試用）。
+function shpOvAnalysisCalc(shop, cur, prev, opt){
+  opt=opt||{};
+  const cfg=opt.cfg||{ lowMarginPct:10, marginDropPt:5, topRevPctile:0.2 }, money=momoMoney, esc=_momoEsc;
+  const out={ shop, hasProducts:!!(cur&&cur.source!=='none'), suggestions:[], noAnomaly:false, topImpact:-1,
+    counts:{ r1:{n:0,amt:0}, r2:{n:0,amt:0}, r3:{n:0,amt:0}, r4:{n:0,amt:0}, rB:{n:0,amt:0} } };
+  if(!out.hasProducts) return out;
+  const rateOf=r=>(r.rev>0?r.pureProfit/r.rev*100:null);
+  const rows=cur.rows.map(r=>({ r, code:r.code, rev:r.rev, qty:r.qty, pure:r.pureProfit, ads:r.adsFee, rate:rateOf(r) }));
+  const sugg=[];
+  // 規則 1 賠錢：pureProfit < 0（含只有廣告、沒有銷售的列：廣告費全是虧損）
+  const losers=rows.filter(x=>x.pure<0);
+  const loserSet=new Set(losers.map(x=>x.code));
+  if(losers.length){ const amt=losers.reduce((a,x)=>a-x.pure,0), w=losers.slice().sort((a,b)=>a.pure-b.pure)[0];
+    out.counts.r1={n:losers.length, amt};
+    sugg.push({key:'r1', impact:amt, html:'<b>'+losers.length+' 項賠錢商品</b>，合計虧 '+money(amt)+'<span class="mm-anlz-d">最慘 '+esc(w.code)+'：'+(w.rate!=null?'純利率 '+w.rate.toFixed(1)+'%、':'沒有營收、')+'虧 '+money(-w.pure)+'</span>'}); }
+  // 規則 2 低淨利高營收：0 ≤ 純利率 < lowMarginPct，營收進這家前 topRevPctile
+  const revSorted=rows.map(x=>x.rev).filter(v=>v>0).sort((a,b)=>b-a);
+  const revThreshold=revSorted.length?revSorted[Math.max(0,Math.floor(revSorted.length*cfg.topRevPctile)-1)]:Infinity;
+  const lowHi=rows.filter(x=>x.rate!=null&&x.rate>=0&&x.rate<cfg.lowMarginPct&&x.rev>=revThreshold);
+  if(lowHi.length){ const amt=lowHi.reduce((a,x)=>a+x.rev,0), w=lowHi.slice().sort((a,b)=>b.rev-a.rev)[0];
+    out.counts.r2={n:lowHi.length, amt};
+    sugg.push({key:'r2', impact:amt, html:'<b>'+lowHi.length+' 項低淨利高營收</b>，合計營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.code)+'：純利率 '+w.rate.toFixed(1)+'%、營收 '+money(w.rev)+'</span>'}); }
+  // 規則 3 純利率惡化：兩個月都有賣、跌超過 marginDropPt；本月未完、本月或上月不是完整一個月 ⇒ 不產出
+  const whole=m=>!!(m&&(m.source==='full'||m.source==='halves'));
+  if(!opt.incomplete && whole(cur) && whole(prev)){
+    const pBy={}; prev.rows.forEach(r=>{ pBy[r.code]=r; });
+    const wor=rows.map(x=>{ const p=pBy[x.code]; if(!p||!(x.rev>0&&x.qty>0&&p.rev>0&&p.qty>0)) return null;
+      const pr=p.pureProfit/p.rev*100, drop=pr-x.rate; if(!(drop>cfg.marginDropPt)) return null;
+      return { x, pr, drop, impact:x.rev*drop/100 }; }).filter(Boolean).sort((a,b)=>b.impact-a.impact);
+    if(wor.length){ const w=wor[0], amt=wor.reduce((a,y)=>a+y.impact,0);
+      out.counts.r3={n:wor.length, amt};
+      sugg.push({key:'r3', impact:w.impact, html:'<b>'+wor.length+' 項純利率惡化</b>，影響約 '+money(w.impact)+'<span class="mm-anlz-d">最嚴重 '+esc(w.x.code)+'：'+w.pr.toFixed(1)+'%→'+w.x.rate.toFixed(1)+'%（跌 '+w.drop.toFixed(1)+'pt）</span>'}); }
+  }
+  // 規則 4 斷貨：只在這家最新有報表的那一期；fromMobic、有賣、那一期最後一份報表的可用庫存是 0
+  if(opt.isLatest){
+    const outs=rows.filter(x=>x.r.fromMobic===true&&x.qty>0&&x.r.stock===0);
+    if(outs.length){ const amt=outs.reduce((a,x)=>a+x.rev,0), w=outs.slice().sort((a,b)=>b.rev-a.rev)[0];
+      out.counts.r4={n:outs.length, amt};
+      sugg.push({key:'r4', impact:amt, html:'<b>'+outs.length+' 項斷貨</b>（可用庫存 0 仍有銷量），影響營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.code)+'：營收 '+money(w.rev)+'、銷量 '+Math.round(w.qty).toLocaleString()+' · 庫存是'+(SHP_OV_HALF_TXT[cur.stockFrom]||'')+'報表當下的數字</span>'}); }
+  }
+  // 規則 B 低效廣告：有廣告費、0 ≤ 純利率 < badAdsMaxH（同淨利表「低效廣告」標籤）；規則 1 標到的不重複
+  if(opt.badAdsMaxH!=null&&isFinite(opt.badAdsMaxH)){
+    const bad=rows.filter(x=>!loserSet.has(x.code)&&x.ads>0&&x.rate!=null&&x.rate>=0&&x.rate<opt.badAdsMaxH);
+    if(bad.length){ const amt=bad.reduce((a,x)=>a+x.ads,0), w=bad.slice().sort((a,b)=>b.ads-a.ads)[0];
+      out.counts.rB={n:bad.length, amt};
+      sugg.push({key:'rB', impact:amt, html:'<b>'+bad.length+' 項低效廣告</b>（純利率低於 '+opt.badAdsMaxH+'%），合計廣告費 '+money(amt)+'<span class="mm-anlz-d">最多 '+esc(w.code)+'：廣告費 '+money(w.ads)+'、純利率 '+w.rate.toFixed(1)+'%</span>'}); }
+  }
+  sugg.sort((a,b)=>b.impact-a.impact);
+  out.suggestions=sugg.slice(0,2); out.noAnomaly=(sugg.length===0); out.topImpact=sugg.length?sugg[0].impact:0;
+  return out;
+}
+// ts 目錄 → 四家各月有哪幾份。map＝{ 'ec|店|YYYY/MM|半月': ts }；回 { 店:{ 'YYYY-MM':['first','second','full'（有的）] } }，只留 SHP_OV_SHOPS（測試通路與其他 key 都丟掉）。
+function shpOvIndexMonths(map){
+  const out={}; SHP_OV_SHOPS.forEach(s=>{ out[s]={}; });
+  Object.keys(map||{}).forEach(k=>{
+    const m=/^ec\|([^|]+)\|(\d{4})\/(\d{2})\|(first|second|full)$/.exec(k); if(!m||!out[m[1]]) return;
+    const ym=m[2]+'-'+m[3], a=out[m[1]][ym]=out[m[1]][ym]||[]; if(a.indexOf(m[4])<0) a.push(m[4]);
+  });
+  const rank={first:0,second:1,full:2};
+  SHP_OV_SHOPS.forEach(s=>Object.keys(out[s]).forEach(ym=>out[s][ym].sort((a,b)=>rank[a]-rank[b])));
+  return out;
+}
+/* ═══ SHP-OV-PURE-END ═══ */
+// ── 讀取端包裝（只讀：lsLoad／_reportEnsure／_reportCloudIndex，不另開雲端讀取路徑、不寫任何東西）──
+// 月份清單：{ state, byShop, months }。目錄 state 不是 ok ⇒ byShop／months 都是 null（不能推論沒有報表）。months＝任一家有報表的月份，舊到新。
+function shpOvMonths(){
+  const idx=_reportCloudIndex();
+  if(!idx||idx.state!=='ok') return { state:(idx&&idx.state)||'idle', byShop:null, months:null };
+  const byShop=shpOvIndexMonths(idx.map), set=new Set();
+  SHP_OV_SHOPS.forEach(s=>Object.keys(byShop[s]).forEach(m=>set.add(m)));
+  return { state:'ok', byShop, months:[...set].sort() };
+}
+// 這家這個月的報表狀態（同 _reportMonthState）：'loaded' 才能相信「沒有這份」。
+function shpOvMonthState(shop, ym){ return _reportMonthState(shop, String(ym).replace('-','/')); }
+// 這家這個月合併好的資料（同步；呼叫端先確定 shpOvMonthState 是 loaded）。
+function shpOvShopMonth(shop, ym){
+  const mo=String(ym).replace('-','/'), rep={};
+  ['full','first','second'].forEach(h=>{ const d=lsLoad(shop,mo,h); rep[h]=(d&&Array.isArray(d.built))?d.built:null; });
+  return shpOvMergeMonth(rep);
+}
+// 目前生效的「低效廣告」門檻（同 calcAnalysisAll：雲端 ec_ana_thresh，沒有就 ANA_THRESH_DEF）。這個標籤被停用時規則 B 照樣算（總覽不看停用清單）。
+function shpOvBadAdsMaxH(){ try{ const t=getAnaThresh(); return Number(t.badAdsMaxH); }catch(e){ return ANA_THRESH_DEF.badAdsMaxH; } }
+// 確保幾個月的報表可以相信（窗口內等訂閱、窗口外按需讀）。絕不 reject，回 { 店:{ok,failed} }。
+async function shpOvEnsure(yms){
+  const out={};
+  await Promise.all(SHP_OV_SHOPS.map(s=>_reportEnsure(s,(yms||[]).map(m=>String(m).replace('-','/'))).then(r=>{ out[s]=r; })));
+  return out;
+}
+// Console 只讀快照（第 1 塊驗收用；不以 __cloud 開頭、不寫任何東西、不碰畫面）：await __shpOvSnap('2026-10')
+//   會等 ts 目錄（最多 15 秒）並讀這個月與上月的報表（_reportEnsure：窗口內月份會觸發蝦皮組訂閱，跟進個別通路頁一樣）。
+window.__shpOvSnap=async function(ym){
+  if(!/^\d{4}-\d{2}$/.test(ym||'')){ console.warn('[蝦皮總表] 月份要寫成 YYYY-MM'); return null; }
+  const prevM=shpOvPrevMonth(ym);
+  await _reportWaitUntil(()=>{ const i=_reportCloudIndex(); return i.state==='ok'||i.state==='failed'; }, 15000);
+  const ML=shpOvMonths();
+  const ensure=await shpOvEnsure([ym,prevM]);
+  const inc=momoPeriodIncomplete(ym), cfg=MOMO_ANALYSIS_CFG, badAdsMaxH=shpOvBadAdsMaxH();
+  const shops={}, curList=[], prevList=[];
+  SHP_OV_SHOPS.forEach(s=>{
+    const st=shpOvMonthState(s,ym), pst=shpOvMonthState(s,prevM);
+    const o=shops[s]={ state:st, prevState:pst, ensure:ensure[s] };
+    if(st!=='loaded'){ curList.push({has:false}); prevList.push({has:false}); return; }
+    const cur=shpOvShopMonth(s,ym), prev=pst==='loaded'?shpOvShopMonth(s,prevM):null;
+    const T=shpOvTotals(cur.rows), PT=prev?shpOvTotals(prev.rows):null;
+    const latest=(ML.byShop&&ML.byShop[s])?Object.keys(ML.byShop[s]).sort().pop():null;
+    const isLatest=ML.state==='ok'?latest===ym:null;   // 目錄沒到 ⇒ null（不判斷、規則 4 不跑）
+    const a=shpOvAnalysisCalc(s,cur,prev,{cfg,badAdsMaxH,incomplete:!!inc,isLatest:isLatest===true});
+    Object.assign(o,{ source:cur.source, used:cur.used, stockFrom:cur.stockFrom, rowN:cur.rows.length, totals:T,
+      prevSource:prev?prev.source:null, prevTotals:PT, cmp:(prev&&prev.source!=='none')?shpOvCmp(T,PT):null, isLatest,
+      analysis:{ counts:a.counts, suggestions:a.suggestions.map(x=>x.key+'｜'+x.html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim()), noAnomaly:a.noAnomaly, topImpact:a.topImpact } });
+    curList.push({has:cur.source!=='none',totals:T}); prevList.push({has:!!(prev&&prev.source!=='none'),totals:PT});
+  });
+  const all=shpOvSumShops(curList), allPrev=shpOvSumShops(prevList);
+  return { month:ym, prevMonth:prevM, incomplete:inc||null, indexState:ML.state, monthsAvailable:ML.months, badAdsMaxH, shops,
+    all, allPrev, allCmp:(all.has&&allPrev.has)?shpOvCmp(all,allPrev):null };
+};
+
 // ── Summary ──
 // ── Summary Table helpers (independent manual-entry table) ──
 function getSummaryRows(){
