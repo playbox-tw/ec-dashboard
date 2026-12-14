@@ -385,8 +385,8 @@ window.__profitTabHtml = `<div style="background:white;border:1px solid #e5e7eb;
 </div>`;
 
 const SHOPS=[{id:'好麻吉',color:'#5b5fcf'},{id:'玩樂',color:'#10b981'},{id:'森之旅',color:'#f59e0b'},{id:'維克',color:'#14b8a6'},{id:TEST_SHOP_ID,color:'#8b5cf6'}];
-// 總表刻意排除測試通路：總表是人工逐格輸入的正式數字（歷史明細已累積數十筆），
-//   多一組可編輯空欄位會被誤填，而誤填值會進 calcPure 的純利計算。
+// 總表刻意排除測試通路：總表（2026-12-14 起是通路總覽，見 SHP_OV_SHOPS）只看四家正式通路的數字，
+//   測試通路的報表不能混進合計。
 //   ⚠ SHOPS 全檔從不被 mutate（無 push/splice/排序/重新指派，已 grep 全 repo 確認），
 //     故可在模組層 filter 一次，不必每次 render 重算。
 const SUMMARY_SHOPS=SHOPS.filter(s=>s.id!==TEST_SHOP_ID);
@@ -4723,7 +4723,7 @@ window.addEventListener('profitDataReady', (e)=>{
   // 剛儲存過（備註/編輯）→ Firestore echo 回來，不重新 render 避免閃爍
   const justSaved = window._shopJustSaved && (Date.now()-window._shopJustSaved < 5000);
   if(justSaved){ _cloudRefreshing = false; return; }
-  // null/undefined = 初次載入，更新全部；空陣列 = 只有非賣場資料（如_summary_v1）變動，跳過
+  // null/undefined = 初次載入，更新全部；空陣列 = 只有非賣場資料變動，跳過
   const shopsToUpdate = changedShops==null ? SHOPS : SHOPS.filter(s=>changedShops.includes(s.id));
   try{
     shopsToUpdate.forEach(s=>{
@@ -4731,10 +4731,9 @@ window.addEventListener('profitDataReady', (e)=>{
       else _applyLatestPeriod(s.id);                     // 沒介入 → 自動跳最新（內部呼叫 onMonthChange 完整渲染）
       if(lsHasAny(s.id)){const d=document.getElementById('dot-'+s.id);if(d)d.classList.add('on');}
     });
-    // 只有賣場資料（非 _summary_v1）變動時才重新渲染總表
-    const hasSummaryChange=changedShops==null||(changedShops&&changedShops.length>0);
-    const skipSummary=window._summaryJustSaved&&(Date.now()-window._summaryJustSaved<5000);
-    if(typeof renderSummary==='function'&&hasSummaryChange&&!skipSummary) renderSummary();
+    // 蝦皮｜總表（通路總覽）：四家任一家的報表有變才重畫；只在目前停在總表時畫、300ms 收斂（shpOvRedrawIfActive）。只有測試通路變動不重畫。
+    const ovChange=changedShops==null||(Array.isArray(changedShops)&&changedShops.some(id=>SHP_OV_SHOPS.indexOf(id)>=0));
+    if(ovChange) shpOvRedrawIfActive();
     // 重載後確保當前賣場 tab 正確：只在 tab 真的跑掉時才修復
     // ⚠ 守衛：這段是「蝦皮專屬」的 tab 修復（curShop 是蝦皮的）。只有當前顯示的是蝦皮容器（content-*）時才做；
     //   若使用者已切到 MOMO（momo-content-*）/酷澎（coupang-content-*），強制把蝦皮設 active 會搶走 .active、
@@ -8179,7 +8178,7 @@ function closePopup(){if(openPopup){openPopup.remove();openPopup=null;document.r
 //     本區塊      = 人工挑商品標記，跟著商品走、不分期間
 //   ec_tag_defs    標籤清單，全站共用一份：[{label,cls}]
 //   ec_tags|{通路} 該通路的標記：{商品編號:[{tag,date}]}
-//   寫入採 fetch-merge-write + 即時推送（比照 saveSummaryRows），
+//   寫入採 fetch-merge-write + 即時推送（寫入前先讀雲端最新、把這次的改動疊上去再寫回；舊的蝦皮週表 saveSummaryRows 是同一個模式，2026-12-14 已拿掉），
 //   因為多人會同時標記，整包覆蓋會互蓋。
 const TAG_DEFS_DEFAULT=[
   {label:'開加速',cls:'tag-add300'},
@@ -9461,7 +9460,7 @@ async function saveProdTagPanel(){
     else if(typeof showToast==='function')showToast('✓ 已儲存測試標籤','success');
   }else if(typeof showToast==='function')showToast('✓ 已儲存測試標籤','success');
 }
-// 寫入 ec_tags|{通路}。骨架比照 saveSummaryRows（fetch-merge-write + 即時推送），三處刻意不同：
+// 寫入 ec_tags|{通路}。骨架是 fetch-merge-write + 即時推送（同上方說明；原本比照的 saveSummaryRows 已隨舊週表拿掉），三處刻意不同：
 //   (a) 資料是物件 {商品編號:[{tag,date}]} 不是陣列 → 預設 {}、套改動是 cloud[code]=list
 //   (b) 讀雲端失敗【完全不寫本機、也不寫雲端】，直接回 false：
 //       這個 key 走即時推送、刻意不進 _pendingSyncKeys，所以只寫本機的話沒有任何重試路徑
@@ -10713,6 +10712,7 @@ function shpOvPrevMonth(ym){ const y=+String(ym).slice(0,4), m=+String(ym).slice
 //   回 { source:'full'|'halves'|'first-only'|'second-only'|'none', used:['full']|['first','second']…, rows:[逐品號], stockFrom:'full'|'second'|'first'|null }
 //   rows 每列：{ code, name, qty, rev, gross, adsFee, platFee, pureProfit, fromMobic, stock }
 //     stock＝stockFrom 那一份報表裡同品號、fromMobic:true 那列的值（給規則 4 斷貨用）；那份沒有這個品號或不是 fromMobic ⇒ null（不判）。
+//   🔴 品號空白的列（2026-01～03 有些報表整份都沒有品號）不能丟：淨利表五格有算它們。每一列各自保留、不跨半月合併（沒有品號對不起來），code 是空字串。
 function shpOvMergeMonth(rep){
   const has=a=>Array.isArray(a)&&a.length>0;
   const R=rep||{};
@@ -10724,9 +10724,9 @@ function shpOvMergeMonth(rep){
   const by={}, order=[];
   used.forEach(h=>R[h].forEach(r=>{
     if(!r) return;
-    const k=String(r.code==null?'':r.code).trim(); if(!k) return;
+    const c=String(r.code==null?'':r.code).trim(), k=c||('\u0000'+h+'#'+(order.length));   // 品號空白：每列一個 key（不合併）
     let e=by[k];
-    if(!e){ e=by[k]={ code:k, name:'', qty:0, rev:0, gross:0, adsFee:0, platFee:0, pureProfit:0, fromMobic:false, stock:null }; order.push(k); }
+    if(!e){ e=by[k]={ code:c, name:'', qty:0, rev:0, gross:0, adsFee:0, platFee:0, pureProfit:0, fromMobic:false, stock:null }; order.push(k); }
     if(!e.name&&r.name) e.name=String(r.name);
     e.qty+=Number(r.qty)||0; e.rev+=Number(r.rev)||0; e.gross+=Number(r.gross)||0;
     e.adsFee+=Number(r.adsFee)||0; e.platFee+=Number(r.platFee)||0; e.pureProfit+=Number(r.pureProfit)||0;
@@ -10734,7 +10734,7 @@ function shpOvMergeMonth(rep){
   }));
   if(stockFrom) R[stockFrom].forEach(r=>{
     if(!r||r.fromMobic!==true) return;   // fromMobic:false 的列 stock 固定 0，不是真的 0
-    const k=String(r.code==null?'':r.code).trim(), e=by[k];
+    const k=String(r.code==null?'':r.code).trim(), e=k?by[k]:null;   // 品號空白的列沒辦法對，不帶庫存
     if(e&&r.stock!=null&&r.stock!==''&&isFinite(Number(r.stock))) e.stock=Number(r.stock);
   });
   return { source, used, stockFrom, rows:order.map(k=>by[k]) };
@@ -10775,45 +10775,45 @@ function shpOvAnalysisCalc(shop, cur, prev, opt){
     counts:{ r1:{n:0,amt:0}, r2:{n:0,amt:0}, r3:{n:0,amt:0}, r4:{n:0,amt:0}, rB:{n:0,amt:0} } };
   if(!out.hasProducts) return out;
   const rateOf=r=>(r.rev>0?r.pureProfit/r.rev*100:null);
-  const rows=cur.rows.map(r=>({ r, code:r.code, rev:r.rev, qty:r.qty, pure:r.pureProfit, ads:r.adsFee, rate:rateOf(r) }));
+  const rows=cur.rows.map(r=>({ r, code:r.code, lab:r.code||r.name||'（沒有品號）', rev:r.rev, qty:r.qty, pure:r.pureProfit, ads:r.adsFee, rate:rateOf(r) }));
   const sugg=[];
   // 規則 1 賠錢：pureProfit < 0（含只有廣告、沒有銷售的列：廣告費全是虧損）
   const losers=rows.filter(x=>x.pure<0);
-  const loserSet=new Set(losers.map(x=>x.code));
+  const loserSet=new Set(losers.map(x=>x.r));   // 用列本身（品號空白的列沒有唯一的 code）
   if(losers.length){ const amt=losers.reduce((a,x)=>a-x.pure,0), w=losers.slice().sort((a,b)=>a.pure-b.pure)[0];
     out.counts.r1={n:losers.length, amt};
-    sugg.push({key:'r1', impact:amt, html:'<b>'+losers.length+' 項賠錢商品</b>，合計虧 '+money(amt)+'<span class="mm-anlz-d">最慘 '+esc(w.code)+'：'+(w.rate!=null?'純利率 '+w.rate.toFixed(1)+'%、':'沒有營收、')+'虧 '+money(-w.pure)+'</span>'}); }
+    sugg.push({key:'r1', impact:amt, html:'<b>'+losers.length+' 項賠錢商品</b>，合計虧 '+money(amt)+'<span class="mm-anlz-d">最慘 '+esc(w.lab)+'：'+(w.rate!=null?'純利率 '+w.rate.toFixed(1)+'%、':'沒有營收、')+'虧 '+money(-w.pure)+'</span>'}); }
   // 規則 2 低淨利高營收：0 ≤ 純利率 < lowMarginPct，營收進這家前 topRevPctile
   const revSorted=rows.map(x=>x.rev).filter(v=>v>0).sort((a,b)=>b-a);
   const revThreshold=revSorted.length?revSorted[Math.max(0,Math.floor(revSorted.length*cfg.topRevPctile)-1)]:Infinity;
   const lowHi=rows.filter(x=>x.rate!=null&&x.rate>=0&&x.rate<cfg.lowMarginPct&&x.rev>=revThreshold);
   if(lowHi.length){ const amt=lowHi.reduce((a,x)=>a+x.rev,0), w=lowHi.slice().sort((a,b)=>b.rev-a.rev)[0];
     out.counts.r2={n:lowHi.length, amt};
-    sugg.push({key:'r2', impact:amt, html:'<b>'+lowHi.length+' 項低淨利高營收</b>，合計營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.code)+'：純利率 '+w.rate.toFixed(1)+'%、營收 '+money(w.rev)+'</span>'}); }
+    sugg.push({key:'r2', impact:amt, html:'<b>'+lowHi.length+' 項低淨利高營收</b>，合計營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.lab)+'：純利率 '+w.rate.toFixed(1)+'%、營收 '+money(w.rev)+'</span>'}); }
   // 規則 3 純利率惡化：兩個月都有賣、跌超過 marginDropPt；本月未完、本月或上月不是完整一個月 ⇒ 不產出
   const whole=m=>!!(m&&(m.source==='full'||m.source==='halves'));
   if(!opt.incomplete && whole(cur) && whole(prev)){
-    const pBy={}; prev.rows.forEach(r=>{ pBy[r.code]=r; });
-    const wor=rows.map(x=>{ const p=pBy[x.code]; if(!p||!(x.rev>0&&x.qty>0&&p.rev>0&&p.qty>0)) return null;
+    const pBy={}; prev.rows.forEach(r=>{ if(r.code) pBy[r.code]=r; });   // 品號空白的列對不起來，不比
+    const wor=rows.map(x=>{ const p=x.code?pBy[x.code]:null; if(!p||!(x.rev>0&&x.qty>0&&p.rev>0&&p.qty>0)) return null;
       const pr=p.pureProfit/p.rev*100, drop=pr-x.rate; if(!(drop>cfg.marginDropPt)) return null;
       return { x, pr, drop, impact:x.rev*drop/100 }; }).filter(Boolean).sort((a,b)=>b.impact-a.impact);
     if(wor.length){ const w=wor[0], amt=wor.reduce((a,y)=>a+y.impact,0);
       out.counts.r3={n:wor.length, amt};
-      sugg.push({key:'r3', impact:w.impact, html:'<b>'+wor.length+' 項純利率惡化</b>，影響約 '+money(w.impact)+'<span class="mm-anlz-d">最嚴重 '+esc(w.x.code)+'：'+w.pr.toFixed(1)+'%→'+w.x.rate.toFixed(1)+'%（跌 '+w.drop.toFixed(1)+'pt）</span>'}); }
+      sugg.push({key:'r3', impact:w.impact, html:'<b>'+wor.length+' 項純利率惡化</b>，影響約 '+money(w.impact)+'<span class="mm-anlz-d">最嚴重 '+esc(w.x.lab)+'：'+w.pr.toFixed(1)+'%→'+w.x.rate.toFixed(1)+'%（跌 '+w.drop.toFixed(1)+'pt）</span>'}); }
   }
   // 規則 4 斷貨：只在這家最新有報表的那一期；fromMobic、有賣、那一期最後一份報表的可用庫存是 0
   if(opt.isLatest){
     const outs=rows.filter(x=>x.r.fromMobic===true&&x.qty>0&&x.r.stock===0);
     if(outs.length){ const amt=outs.reduce((a,x)=>a+x.rev,0), w=outs.slice().sort((a,b)=>b.rev-a.rev)[0];
       out.counts.r4={n:outs.length, amt};
-      sugg.push({key:'r4', impact:amt, html:'<b>'+outs.length+' 項斷貨</b>（可用庫存 0 仍有銷量），影響營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.code)+'：營收 '+money(w.rev)+'、銷量 '+Math.round(w.qty).toLocaleString()+' · 庫存是'+(SHP_OV_HALF_TXT[cur.stockFrom]||'')+'報表當下的數字</span>'}); }
+      sugg.push({key:'r4', impact:amt, html:'<b>'+outs.length+' 項斷貨</b>（可用庫存 0 仍有銷量），影響營收 '+money(amt)+'<span class="mm-anlz-d">最大 '+esc(w.lab)+'：營收 '+money(w.rev)+'、銷量 '+Math.round(w.qty).toLocaleString()+' · 庫存是'+(SHP_OV_HALF_TXT[cur.stockFrom]||'')+'報表當下的數字</span>'}); }
   }
   // 規則 B 低效廣告：有廣告費、0 ≤ 純利率 < badAdsMaxH（同淨利表「低效廣告」標籤）；規則 1 標到的不重複
   if(opt.badAdsMaxH!=null&&isFinite(opt.badAdsMaxH)){
-    const bad=rows.filter(x=>!loserSet.has(x.code)&&x.ads>0&&x.rate!=null&&x.rate>=0&&x.rate<opt.badAdsMaxH);
+    const bad=rows.filter(x=>!loserSet.has(x.r)&&x.ads>0&&x.rate!=null&&x.rate>=0&&x.rate<opt.badAdsMaxH);
     if(bad.length){ const amt=bad.reduce((a,x)=>a+x.ads,0), w=bad.slice().sort((a,b)=>b.ads-a.ads)[0];
       out.counts.rB={n:bad.length, amt};
-      sugg.push({key:'rB', impact:amt, html:'<b>'+bad.length+' 項低效廣告</b>（純利率低於 '+opt.badAdsMaxH+'%），合計廣告費 '+money(amt)+'<span class="mm-anlz-d">最多 '+esc(w.code)+'：廣告費 '+money(w.ads)+'、純利率 '+w.rate.toFixed(1)+'%</span>'}); }
+      sugg.push({key:'rB', impact:amt, html:'<b>'+bad.length+' 項低效廣告</b>（純利率低於 '+opt.badAdsMaxH+'%），合計廣告費 '+money(amt)+'<span class="mm-anlz-d">最多 '+esc(w.lab)+'：廣告費 '+money(w.ads)+'、純利率 '+w.rate.toFixed(1)+'%</span>'}); }
   }
   sugg.sort((a,b)=>b.impact-a.impact);
   out.suggestions=sugg.slice(0,2); out.noAnomaly=(sugg.length===0); out.topImpact=sugg.length?sugg[0].impact:0;
@@ -10885,336 +10885,251 @@ window.__shpOvSnap=async function(ym){
     all, allPrev, allCmp:(all.has&&allPrev.has)?shpOvCmp(all,allPrev):null };
 };
 
-// ── Summary ──
-// ── Summary Table helpers (independent manual-entry table) ──
+// ── 蝦皮｜總表（通路總覽；2026-12-14 第 2 塊取代人工週表）──
+//   畫面照酷澎 cupRenderOverview（mm-* class），數字一律走上面 SHP-OV-PURE 的 shpOv* 函式（淨利表口徑、四家、整月優先）。只讀：不寫雲端、不寫 localStorage、不經 Store.set。
+//   🔴 舊週表資料 app/profit._summary_v1 與各電腦的 localStorage ec_summary_v1 保留，不刪、不寫（寫入端已拿掉）；getSummaryRows 只剩 __shopRateRegressionSnap 在讀。
+//   讀報表只走 lsLoad／_reportEnsure／_reportCloudIndex；目錄 state 不是 ok 時不推論任何月份有沒有報表。
+//   重畫：renderSummary（setShop、offices.js 重建、產報表後）與 shpOvRedrawIfActive（profitDataReady、報表補讀完、動銷率讀到）都只在「目前停在蝦皮總表」時才畫。
 function getSummaryRows(){
   try{
     if(typeof Store!='undefined'&&Store._profitMem?._summary_v1)return Store._profitMem._summary_v1;
     const s=localStorage.getItem('ec_summary_v1');return s?JSON.parse(s):[];
   }catch{return [];}
 }
-// 多人同時編輯保護：寫入前先讀雲端最新，把 diff 疊上去再寫回
-//   diff 可選：{type:'edit', rowId, shop, field, value, start, end}
-//              {type:'add', row}
-//              {type:'delete', rowId}
-//   有 diff → fetch cloud → 套 diff → 寫回 (本地兩個人同時打不會互蓋)
-//   沒 diff → 直接把 rows 整包寫回（fallback，保留舊行為）
-async function saveSummaryRows(rows, diff){
-  window._summaryJustSaved=Date.now();
-  // 先本機立刻更新（UI 即時反映）
-  try{localStorage.setItem('ec_summary_v1',JSON.stringify(rows));}catch{}
-  // getSummaryRows() 讀取優先看 Store._profitMem；沒同步更新的話網路來回還沒完成、
-  // 畫面就先重新 render 時會讀到舊值，看起來像數字消失了 → _mem + _profitMem 雙寫
-  try{
-    if(typeof Store!=='undefined'){
-      if(Store._mem) Store._mem['_summary_v1']=rows;
-      if(Store._profitMem) Store._profitMem['_summary_v1']=rows;
-    }
-  }catch{}
-  // 有 diff 且雲端可連 → 讀最新版套 diff 上去（fetch-merge-write 避免多人互蓋）
-  let mergedRows = rows;
-  if(diff && window.__cloudProfit && typeof window.__cloudProfit.getDoc==='function'){
-    try{
-      const snap = await window.__cloudProfit.getDoc();
-      const cloudRows = (snap.exists()? snap.data() : {})?.['_summary_v1'] || [];
-      // 用 cloud 當基底，套 diff
-      if(diff.type==='edit'){
-        let cr = cloudRows.find(r=>r.id===diff.rowId);
-        if(!cr){ cr = { id: diff.rowId, start: diff.start, end: diff.end, shops: {} }; cloudRows.push(cr); }
-        cr.shops = cr.shops || {};
-        cr.shops[diff.shop] = cr.shops[diff.shop] || {};
-        if(diff.value != null && !isNaN(diff.value) && diff.value > 0) cr.shops[diff.shop][diff.field] = diff.value;
-        else delete cr.shops[diff.shop][diff.field];
-        mergedRows = cloudRows;
-      } else if(diff.type==='add'){
-        if(!cloudRows.find(r=>r.id===diff.row.id)) cloudRows.push(diff.row);
-        cloudRows.sort((a,b)=>(a.start||'').localeCompare(b.start||''));
-        mergedRows = cloudRows;
-      } else if(diff.type==='delete'){
-        mergedRows = cloudRows.filter(r=>r.id!==diff.rowId);
-      }
-      // 本機同步覆蓋成合併後版本，避免下次讀本機拿到舊資料
-      try{localStorage.setItem('ec_summary_v1',JSON.stringify(mergedRows));}catch{}
-      try{
-        if(typeof Store!=='undefined'){
-          if(Store._mem) Store._mem['_summary_v1']=mergedRows;
-          if(Store._profitMem) Store._profitMem['_summary_v1']=mergedRows;
-        }
-      }catch{}
-    }catch(e){ console.warn('[saveSummaryRows] 讀雲端合併失敗，直接寫本機版', e); }
-  }
-  // 推雲端（fire-and-forget，錯了跳 toast）
-  try{
-    if(window.__cloudProfit && typeof window.__cloudProfit.setField==='function'){
-      const p = window.__cloudProfit.setField('_summary_v1', mergedRows);
-      if(p && typeof p.then==='function'){
-        p.catch(e=>{
-          console.error('[saveSummaryRows] 雲端寫入失敗', e);
-          if(typeof showToast==='function') showToast('❌ 總表雲端寫入失敗', 'error');
-        });
-      }
-    }
-  }catch(e){ console.error('[saveSummaryRows] 雲端寫入異常', e); }
+const SHP_OV_TREND_N=6;   // 圖表畫近 6 個月（含選定月份往前）
+let _shpOvMonth=null, _shpOvCharts=[], _shpOvRedrawT=null, _shpOvRenderT=null, _shpOvIdxWaiting=false, _shpOvIdxRetryT=null;
+const _shpOvEnsuring=new Set();   // 正在補讀的「店|月份」（同一批只發一次，讀完重畫）
+function shpOvActive(){ const el=document.getElementById('content-總表'); return !!(el&&el.classList.contains('active')&&el.offsetParent); }
+function shpOvDestroyCharts(){ _shpOvCharts.forEach(c=>{ try{ c.destroy(); }catch(e){} }); _shpOvCharts=[]; }
+function shpOvRedrawIfActive(){ clearTimeout(_shpOvRedrawT); _shpOvRedrawT=setTimeout(()=>{ try{ if(shpOvActive()) _shpOvRender(); }catch(e){ console.warn('[蝦皮總表] 重畫失敗',e); } }, 300); }
+// 對外的入口（名字沿用舊週表，offices.js／setShop／產報表後都呼叫它）。延到下一輪才畫：offices.js 重建淨利表時先呼叫它、接著才還原到別的平台，
+//   這時總表已經不是 active，就不畫、也不載蝦皮組（還原到 MOMO／酷澎的人不多載蝦皮報表）。
+function renderSummary(){ clearTimeout(_shpOvRenderT); _shpOvRenderT=setTimeout(()=>{ try{ if(shpOvActive()) _shpOvRender(); }catch(e){ console.warn('[蝦皮總表] 畫面失敗',e); } }, 0); }
+function shpOvSetMonth(v){ _shpOvMonth=v; _shpOvRender(); }
+// 總覽自己的通路色（css/profit.css --shp-ov-c0..c3，跟圓點同一組）；網站其他地方的 SHOPS[].color 不動（維克在那裡是青綠，總覽改石板灰，跟玩樂的綠分得開）。
+function _shpOvShopColor(shop){ const i=SHP_OV_SHOPS.indexOf(shop); let v=''; try{ if(i>=0) v=getComputedStyle(document.documentElement).getPropertyValue('--shp-ov-c'+i).trim(); }catch(e){} if(v) return v; const s=SHOPS.find(x=>x.id===shop); return (s&&s.color)||'#5b5fcf'; }
+function _shpOvDotCls(shop){ const i=SHP_OV_SHOPS.indexOf(shop); return i>=0?'shp-ov-dot-'+i:'shp-ov-dot-none'; }
+function _shpOvYmLabel(ym){ return ym.slice(0,4)+'/'+ym.slice(5,7); }
+// 月份下拉的字：有任何一家有整月 ⇒ 只寫月份；都沒有整月 ⇒ 標出有的是哪幾個半月（例「2026/12（上半月）」）
+function _shpOvMonthOptLabel(ym, byShop){
+  const hs=new Set(); SHP_OV_SHOPS.forEach(s=>((byShop[s]||{})[ym]||[]).forEach(h=>hs.add(h)));
+  const lbl=_shpOvYmLabel(ym);
+  if(hs.has('full')||!hs.size) return lbl;
+  return lbl+'（'+(hs.has('first')&&hs.has('second')?'上＋下半月':(hs.has('first')?'上半月':'下半月'))+'）';
 }
-function openAddSummaryRowModal(){
-  const today=new Date();
-  const fmtD=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-  const dow=today.getDay()||7;
-  const mon=new Date(today);mon.setDate(today.getDate()-dow+1);
-  const sun=new Date(mon);sun.setDate(mon.getDate()+6);
-  const ov=document.createElement('div');
-  ov.className='ana-overlay open';ov.style.zIndex='3000';
-  ov.innerHTML=`<div class="ana-modal" style="width:320px;max-width:96vw">
-    <div class="ana-modal-hdr"><span>新增週次</span><button class="ana-close-btn" onclick="this.closest('.ana-overlay').remove()">✕</button></div>
-    <div class="ana-modal-body" style="padding:20px;display:flex;flex-direction:column;gap:14px">
-      <div style="display:flex;flex-direction:column;gap:6px"><label style="font-size:12px;color:#6b7280;font-weight:600">開始日期</label>
-        <input type="date" id="sum-add-start" value="${fmtD(mon)}" style="padding:8px 12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px"></div>
-      <div style="display:flex;flex-direction:column;gap:6px"><label style="font-size:12px;color:#6b7280;font-weight:600">結束日期</label>
-        <input type="date" id="sum-add-end" value="${fmtD(sun)}" style="padding:8px 12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
-        <button onclick="this.closest('.ana-overlay').remove()" style="padding:8px 18px;border:1.5px solid #e5e7eb;border-radius:8px;background:white;font-size:13px;font-weight:600;color:#6b7280;cursor:pointer">取消</button>
-        <button onclick="confirmAddSummaryRow(this)" style="padding:8px 18px;border:0;border-radius:8px;background:#5b5fcf;font-size:13px;font-weight:700;color:white;cursor:pointer">新增</button>
-      </div>
-    </div></div>`;
-  document.body.appendChild(ov);
-  ov.onclick=e=>{if(e.target===ov)ov.remove();};
+// 這家這個月現在能不能用：{ state:'loaded'|'none'|'loading'|'failed', m:shpOvMergeMonth 結果（loaded／none 才有） }
+//   窗口外、目錄說這家這個月沒有報表 ⇒ none（不讀）；其他一律看 _reportMonthState，loaded 才讀 lsLoad。
+function _shpOvCell(shop, ym, byShop){
+  const mo=ym.replace('-','/');
+  if(!_reportInWindow(mo) && !((byShop[shop]||{})[ym])) return { state:'none', m:shpOvMergeMonth({}) };
+  const st=shpOvMonthState(shop, ym);
+  if(st==='failed') return { state:'failed' };
+  if(st!=='loaded') return { state:'loading' };
+  const m=shpOvShopMonth(shop, ym);
+  return { state:m.source==='none'?'none':'loaded', m };
 }
-function confirmAddSummaryRow(btn){
-  const start=document.getElementById('sum-add-start').value;
-  const end=document.getElementById('sum-add-end').value;
-  if(!start||!end){alert('請填入日期');return;}
-  if(start>end){alert('開始日期不能晚於結束日期');return;}
-  const rows=getSummaryRows();
-  if(rows.find(r=>r.start===start&&r.end===end)){alert('此週次已存在');return;}
-  const newRow = {id:'sw_'+Date.now(),start,end,shops:{}};
-  rows.push(newRow);
-  rows.sort((a,b)=>a.start.localeCompare(b.start));
-  // 傳 diff 讓 saveSummaryRows 疊在雲端最新版之上，避免蓋掉別人剛新增的其他週次
-  saveSummaryRows(rows, { type:'add', row: newRow });
-  btn.closest('.ana-overlay').remove();
-  renderSummary();
-}
-function deleteSummaryRow(id){
-  if(!confirm('確定刪除這週的資料？'))return;
-  const filtered = getSummaryRows().filter(r=>r.id!==id);
-  // 傳 diff 讓 saveSummaryRows 從雲端最新版扣掉這 id，避免刪除時蓋掉別人剛新增的
-  saveSummaryRows(filtered, { type:'delete', rowId: id });
-  renderSummary();
-}
-function editSummaryCell(rowId,shop,field,tdEl){
-  const rows=getSummaryRows();
-  const row=rows.find(r=>r.id===rowId);if(!row)return;
-  if(!row.shops)row.shops={};
-  if(!row.shops[shop])row.shops[shop]={};
-  const curVal=row.shops[shop][field]||'';
-  const origContent=tdEl.innerHTML;
-  const inp=document.createElement('input');
-  inp.type='number';inp.value=curVal;
-  inp.style.cssText='width:80px;border:1.5px solid #5b5fcf;border-radius:4px;padding:2px 6px;font-size:12px;text-align:right;outline:none';
-  tdEl.innerHTML='';tdEl.appendChild(inp);inp.focus();if(inp.value)inp.select();
-  let done=false;
-  const save=()=>{
-    if(done)return;done=true;
-    const v=parseFloat(inp.value);
-    const isValid = !isNaN(v) && v > 0;
-    if(isValid)row.shops[shop][field]=v;else delete row.shops[shop][field];
-    // 傳 diff 讓 saveSummaryRows 能 fetch 雲端最新版 + 只疊這格改動，避免多人同時打互蓋
-    saveSummaryRows(rows, { type:'edit', rowId, shop, field, value: isValid ? v : null, start: row.start, end: row.end });
-    // patch cells without re-rendering
-    const d=row.shops[shop]||{};
-    const rate=getPlatformRate(shop,row.start);   // 這一列的月份（依月份生效）
-    const pure=(d.gross||0)-(d.ads||0)-(d.rev||0)*rate;
-    const fmt=n=>fmtN(Math.round(n||0));
-    const pct=(a,b)=>b>0?(a/b*100).toFixed(2)+'%':'—';
-    const dash='<span style="color:#d1d5db">—</span>';
-    const sid=`${rowId}__${shop}`;
-    const patch=(sfx,html)=>{const el=document.getElementById('sc-'+sid+'-'+sfx);if(el)el.innerHTML=html;};
-    patch('rev',d.rev?fmt(d.rev):dash);
-    patch('ads',d.ads?`<span style="color:#b45309">${fmt(d.ads)}</span>`:dash);
-    patch('gross',d.gross?fmt(d.gross):dash);
-    const hasData=d.rev||d.gross||d.ads;
-    patch('pure',hasData?`<span style="color:${pure>=0?'#059669':'#dc2626'}">${fmt(pure)}</span>`:dash);
-    patch('pr',d.rev?pct(pure,d.rev):'—');
-    patch('ar',(d.rev&&d.ads)?pct(d.ads,d.rev):'—');
-    // restore cursor on edited cell
-    tdEl.style.cursor='pointer';
-  };
-  inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();save();}if(e.key==='Escape'){done=true;tdEl.innerHTML=origContent;}});
-  inp.addEventListener('blur',save);
-}
-
-function renderSummary(){
-  const el=document.getElementById('content-總表');
-  if(!el)return;
-  const isFullMonth=row=>{
-    const s=new Date(row.start+'T12:00:00'),e=new Date(row.end+'T12:00:00');
-    if(s.getFullYear()!==e.getFullYear()||s.getMonth()!==e.getMonth())return false;
-    const lastDay=new Date(s.getFullYear(),s.getMonth()+1,0).getDate();
-    return s.getDate()===1&&e.getDate()===lastDay;
-  };
-  const rows=getSummaryRows().slice().sort((a,b)=>{
-    if(a.end!==b.end)return a.end.localeCompare(b.end);
-    const af=isFullMonth(a),bf=isFullMonth(b);
-    if(af!==bf)return af?1:-1;
-    return a.start.localeCompare(b.start);
+// 還沒讀到的「店|月份」發一次 _reportEnsure，讀完重畫（同一批只發一次）
+function _shpOvEnsureCells(list){
+  const byShop={};
+  list.forEach(([shop,ym])=>{ const k=shop+'|'+ym; if(_shpOvEnsuring.has(k)) return; _shpOvEnsuring.add(k); (byShop[shop]=byShop[shop]||[]).push(ym); });
+  Object.keys(byShop).forEach(shop=>{
+    const yms=byShop[shop];
+    _reportEnsure(shop, yms.map(x=>x.replace('-','/'))).then(()=>{ yms.forEach(x=>_shpOvEnsuring.delete(shop+'|'+x)); shpOvRedrawIfActive(); });
   });
-  const fmt=n=>fmtN(Math.round(n||0));
-  const pct=(a,b)=>b>0?(a/b*100).toFixed(2)+'%':'—';
-  // 每一列用自己月份的費率（依月份生效；一列＝同一個月內的期間，取起始日的月份）
-  const calcPure=(d,shopId,row)=>(d.gross||0)-(d.ads||0)-(d.rev||0)*getPlatformRate(shopId,row.start);
-
-  const shopGroupHdr=SUMMARY_SHOPS.map(s=>`<th colspan="6" style="text-align:center;background:${s.color};color:white;font-weight:700;font-size:13px;padding:7px 4px;border-left:2px solid rgba(255,255,255,.3)">${s.id}</th>`).join('');
-  const shopSubHdr=SUMMARY_SHOPS.map(()=>`<th style="min-width:75px;font-size:11px;font-weight:600;background:#f8fafc">營收</th><th style="min-width:62px;font-size:11px;font-weight:600;background:#f8fafc">廣告</th><th style="min-width:75px;font-size:11px;font-weight:600;background:#f8fafc">毛利</th><th style="min-width:75px;font-size:11px;font-weight:600;background:#f8fafc">純利</th><th style="min-width:58px;font-size:11px;font-weight:600;background:#f8fafc">純利率%</th><th style="min-width:58px;font-size:11px;font-weight:600;background:#f8fafc">廣告佔比%</th>`).join('');
-
-  const dataCells=(shopMap,editable,rowId,row)=>SUMMARY_SHOPS.map(s=>{
-    const d=shopMap?.[s.id]||{};
-    const p=calcPure(d,s.id,row);
-    const bl='border-left:2px solid #e5e7eb;';
-    const blB='border-left:2px solid #c7d2fe;';
-    const borderL=editable?bl:blB;
-    const bw=editable?'':'font-weight:700;';
-    const onclick=(f)=>editable?`onclick="editSummaryCell('${rowId}','${s.id}','${f}',this)" style="${borderL}${bw}text-align:right;padding:5px 8px;cursor:pointer"`:`style="${borderL}${bw}text-align:right;padding:6px 8px"`;
-    const dash='<span style="color:#d1d5db">—</span>';
-    const sid=rowId?`${rowId}__${s.id}`:'';
-    const hasData=d.rev||d.gross||d.ads;
-    return`<td ${onclick('rev')} id="${sid?'sc-'+sid+'-rev':''}">${d.rev?fmt(d.rev):dash}</td>
-      <td style="${bw}text-align:right;padding:5px 8px;color:#b45309;${editable?'cursor:pointer':''}" ${editable?`onclick="editSummaryCell('${rowId}','${s.id}','ads',this)"`:''} id="${sid?'sc-'+sid+'-ads':''}">${d.ads?fmt(d.ads):dash}</td>
-      <td style="${bw}text-align:right;padding:5px 8px;${editable?'cursor:pointer':''}" ${editable?`onclick="editSummaryCell('${rowId}','${s.id}','gross',this)"`:''} id="${sid?'sc-'+sid+'-gross':''}">${d.gross?fmt(d.gross):dash}</td>
-      <td style="${bw}text-align:right;padding:5px 8px;" id="${sid?'sc-'+sid+'-pure':''}">${hasData?`<span style="color:${p>=0?'#059669':'#dc2626'}">${fmt(p)}</span>`:dash}</td>
-      <td style="${bw}text-align:right;padding:5px 8px" id="${sid?'sc-'+sid+'-pr':''}">${d.rev?pct(p,d.rev):'—'}</td>
-      <td style="${bw}text-align:right;padding:5px 8px;color:#b45309" id="${sid?'sc-'+sid+'-ar':''}">${(d.rev&&d.ads)?pct(d.ads,d.rev):'—'}</td>`;
-  }).join('');
-
-
-  // 只顯示最近兩個月（本月 + 上個月），其他放進「歷史明細」彈窗
-  const now=new Date();
-  const prevDate=new Date(now.getFullYear(),now.getMonth()-1,1);
-  const prevYM=`${prevDate.getFullYear()}-${String(prevDate.getMonth()+1).padStart(2,'0')}`;
-  const recentRows=rows.filter(r=>r.end.substring(0,7)>=prevYM);
-  const histRows=rows.filter(r=>r.end.substring(0,7)<prevYM);
-
-  const thead=`<thead>
-    <tr><th rowspan="2" style="padding:8px 12px;background:#f8fafc;border-bottom:2px solid #e5e7eb;font-size:12px;color:#6b7280;text-align:left;white-space:nowrap;vertical-align:middle;min-width:110px;position:sticky;left:0;z-index:3">區間</th>${shopGroupHdr}</tr>
-    <tr style="border-bottom:2px solid #e5e7eb">${shopSubHdr}</tr>
-  </thead>`;
-
-  // 主表用（無隱藏按鈕）
-  const buildMainRow=(row)=>{
-    const s=new Date(row.start+'T12:00:00'),e=new Date(row.end+'T12:00:00');
-    const sm=s.getMonth()+1,sd=s.getDate(),em=e.getMonth()+1,ed=e.getDate();
-    const full=isFullMonth(row);
-    const label=full?`${sm}月份`:(sm===em?`${sm}/${sd} – ${sm}/${ed}`:`${sm}/${sd} – ${em}/${ed}`);
-    const delBtn=`<button onclick="event.stopPropagation();deleteSummaryRow('${row.id}')" style="background:none;border:none;color:#d1d5db;cursor:pointer;font-size:10px;padding:0;vertical-align:middle;margin-left:4px" title="刪除">✕</button>`;
-    if(full){
-      return`<tr style="background:#eef2ff;border-top:2px solid #c7d2fe;border-bottom:2px solid #c7d2fe">
-        <td style="padding:7px 10px;font-size:13px;font-weight:700;color:#4338ca;white-space:nowrap;position:sticky;left:0;background:#eef2ff;z-index:1">${label}${delBtn}</td>${dataCells(row.shops,true,row.id,row)}</tr>`;
-    }
-    return`<tr style="border-top:1px solid #f0f0f0">
-      <td style="padding:5px 10px;font-size:12px;white-space:nowrap;color:#374151;font-variant-numeric:tabular-nums;position:sticky;left:0;background:white;z-index:1">${label}${delBtn}</td>${dataCells(row.shops,true,row.id,row)}</tr>`;
-  };
-
-  // 彈窗用（左側有 − 隱藏按鈕，帶 data-rid 供顯示全部用）
-  const buildModalRow=(row,bgFull,bgNorm)=>{
-    const s=new Date(row.start+'T12:00:00'),e=new Date(row.end+'T12:00:00');
-    const sm=s.getMonth()+1,sd=s.getDate(),em=e.getMonth()+1,ed=e.getDate();
-    const full=isFullMonth(row);
-    const label=full?`${sm}月份`:(sm===em?`${sm}/${sd} – ${sm}/${ed}`:`${sm}/${sd} – ${em}/${ed}`);
-    const hideBtnStyle='background:none;border:1px solid #d1d5db;border-radius:3px;color:#9ca3af;cursor:pointer;font-size:12px;padding:0 5px;line-height:18px;vertical-align:middle;margin-right:5px;flex-shrink:0';
-    const hideBtn=`<button class="sum-hide-btn" onclick="event.stopPropagation();_sumToggleRow(this)" style="${hideBtnStyle}" title="隱藏此行">−</button>`;
-    const bg1=bgFull||'#eef2ff',bg2=bgNorm||'white';
-    const dataTds=dataCells(row.shops,false,row.id,row).replace(/<td /g,'<td class="sum-data-td" ');
-    if(full){
-      return`<tr data-rid="${row.id}" class="sum-modal-row" style="background:${bg1};border-top:2px solid #c7d2fe;border-bottom:2px solid #c7d2fe">
-        <td style="padding:6px 10px 6px 8px;font-size:13px;font-weight:700;color:#4338ca;white-space:nowrap;position:sticky;left:0;background:${bg1};z-index:1;text-align:left">${hideBtn}${label}</td>${dataTds}</tr>`;
-    }
-    return`<tr data-rid="${row.id}" class="sum-modal-row" style="background:${bg2};border-top:1px solid #f0f0f0">
-      <td style="padding:4px 10px 4px 8px;font-size:12px;white-space:nowrap;color:#374151;font-variant-numeric:tabular-nums;position:sticky;left:0;background:${bg2};z-index:1;text-align:left">${hideBtn}${label}</td>${dataTds}</tr>`;
-  };
-
-  const tbody=recentRows.map(r=>buildMainRow(r)).join('')||`<tr><td colspan="${1+SUMMARY_SHOPS.length*6}" style="text-align:center;padding:40px;color:#9ca3af;font-size:13px">尚無資料，點下方「＋ 新增週次」開始輸入</td></tr>`;
-
-  // 彈窗：歷史（淡綠）在上，近兩個月（白）在下
-  const modalTbody=[
-    ...histRows.map(r=>buildModalRow(r,'#f0fdf4','#f9fafb')),
-    ...recentRows.map(r=>buildModalRow(r))
-  ].join('');
-
-  // 更新「已隱藏」chip 列
-  function _sumRefreshChips(ov){
-    const bar=ov.querySelector('#sum-chip-bar');
-    if(!bar)return;
-    const hidden=[...ov.querySelectorAll('.sum-modal-row[style*="display:none"],.sum-modal-row[style*="display: none"]')];
-    if(!hidden.length){bar.style.display='none';bar.innerHTML='';return;}
-    bar.style.display='flex';
-    bar.innerHTML='<span style="font-size:11px;color:#9ca3af;white-space:nowrap;align-self:center">已隱藏：</span>'
-      +hidden.map(tr=>{
-        const rid=tr.dataset.rid;
-        const lbl=tr.querySelector('td')?.textContent?.trim()||rid;
-        return`<span style="display:inline-flex;align-items:center;gap:3px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:2px 8px;font-size:11px;color:#64748b;white-space:nowrap">
-          ${lbl}<button onclick="_sumRestoreRow('${rid}')" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:13px;padding:0;line-height:1;margin-left:2px" title="還原">＋</button>
-        </span>`;
-      }).join('')
-      +'<button onclick="_sumShowAll()" style="margin-left:4px;padding:2px 8px;border:1px solid #e2e8f0;border-radius:12px;font-size:11px;color:#64748b;background:#f8fafc;cursor:pointer;white-space:nowrap">全部顯示</button>';
+}
+// 報表目錄還沒到：等它（最多 20 秒）再重畫；讀取失敗 30 秒後 _reportCloudIndex 會自己重讀，到時再畫一次
+function _shpOvWaitIndex(failed){
+  if(failed){ if(!_shpOvIdxRetryT) _shpOvIdxRetryT=setTimeout(()=>{ _shpOvIdxRetryT=null; shpOvRedrawIfActive(); }, 31000); return; }
+  if(_shpOvIdxWaiting) return; _shpOvIdxWaiting=true;
+  _reportWaitUntil(()=>{ const i=_reportCloudIndex(); return i.state==='ok'||i.state==='failed'; }, 20000).then(()=>{ _shpOvIdxWaiting=false; shpOvRedrawIfActive(); });
+}
+// 動銷率（同淨利表五格 _stRead：整月商品表現 shopee_perf_month）。回 { txt, pct, cls, title }；沒上傳＝「尚未上傳」，不當 0。
+function _shpOvSt(shop, ym){
+  let r; try{ r=_stRead(shop, ym); }catch(e){ r={state:'failed'}; }
+  const mm=+ym.slice(5,7);
+  if(r.state==='loading') return { txt:'讀取中…', pct:null, cls:'shp-ov-muted', title:'' };
+  if(r.state==='failed') return { txt:'讀取失敗', pct:null, cls:'shp-ov-muted', title:'整月商品表現讀取失敗' };
+  if(r.state==='none') return { txt:'尚未上傳', pct:null, cls:'shp-ov-muted', title:'尚未上傳 '+mm+' 月整月商品表現（洞察表）' };
+  if(!(r.normal>0)) return { txt:'資料不足', pct:null, cls:'shp-ov-muted', title:'' };
+  const p=_stPct10(r)/10;
+  return { txt:p.toFixed(1)+'%', pct:p, cls:'', title:r.soldNormal+' / '+r.normal+' 有賣出（'+mm+' 月整月商品表現）' };
+}
+// 賣場廣告（不分商品，#340）：用到的那幾份報表存的 storeAds.spend 加總（淨利表不扣、只寫一行；這裡照做）。沒有任何一份有金額 ⇒ null（不顯示）
+function _shpOvStoreAds(m, cells){
+  let sum=0, any=false; const noRec=[];
+  SHP_OV_SHOPS.forEach(s=>{ const c=cells[s]; if(!c||c.state!=='loaded') return;
+    let rec=true;
+    c.m.used.forEach(h=>{ const d=lsLoad(s, m.replace('-','/'), h); const sa=d&&d.storeAds;
+      if(sa===undefined||sa===null){ rec=false; return; }
+      if(!sa.noFile&&Number(sa.spend)>0){ sum+=Number(sa.spend); any=true; } });
+    if(!rec) noRec.push(s); });
+  return any?{ sum, noRec }:null;
+}
+// 「查看 {通路}」：切到該通路、選同一個月（整月優先；沒有整月就選它有的那半個月）
+function shpOvGoShop(shop){
+  const ym=_shpOvMonth, mo=ym?ym.replace('-','/'):null;
+  const has=h=>{ const d=mo&&lsLoad(shop, mo, h); return !!(d&&Array.isArray(d.built)&&d.built.length); };
+  const half=!mo?null:(has('full')?'full':(has('first')?'first':(has('second')?'second':null)));
+  const b=document.querySelector("button[onclick*=\"setShop('"+shop+"'\"]");
+  setShop(shop, b||null);
+  if(half) onMonthChange(shop, true, mo, half);
+}
+const SHP_OV_INFO_HTML='<ul class="shp-ov-info-list">'
+  +'<li><b>月份</b>：照莫筆克銷售分析的下單期間；KPI 照撥款月。一個月有整月報表就用整月，沒有就把上半月＋下半月加起來。</li>'
+  +'<li><b>營收</b>：莫筆克售價；KPI 用進帳報表的買家支付金額。</li>'
+  +'<li><b>手續費</b>：營收 × 那個月的費率估算（報表產生當下的費率）；KPI 用實際手續費。</li>'
+  +'<li><b>廣告費</b>：廣告報表逐商品加總，賣場廣告（不分商品）不扣；KPI 用廣告花費 − 回饋金。</li>'
+  +'<li><b>KPI 另外扣</b>：物流運費、包裝費、賣家優惠券、聯盟行銷、稅金。</li></ul>';
+function _shpOvEmpty(icon, txt){ return '<div class="empty"><div class="empty-icon">'+icon+'</div><div class="empty-hint">'+txt+'</div></div>'; }
+function _shpOvRender(){
+  const el=document.getElementById('content-總表'); if(!el) return;
+  el.classList.add('shp-ov');   // 版面內距（css/profit.css）
+  const esc=_momoEsc;
+  try{ window.__loadShopeeSubs && window.__loadShopeeSubs(); }catch(e){}   // 還原路徑（offices.js 直接呼叫 renderSummary）不經 setShop，這裡自己載；firebase.js 有 Set 守衛，重複呼叫無害
+  shpOvDestroyCharts();
+  const ML=shpOvMonths();
+  if(ML.state!=='ok'){
+    if(ML.state==='failed'){ el.innerHTML=_shpOvEmpty('⚠️','報表目錄讀取失敗，暫時不知道有哪些月份；稍後會自動再試，也可以重新整理頁面。'); _shpOvWaitIndex(true); return; }
+    el.innerHTML=_shpOvEmpty('⏳','載入中…（讀取報表目錄）'); _shpOvWaitIndex(false); return;
   }
-
-  // 隱藏單行（完全消失，加入 chip）
-  window._sumToggleRow=function(btn){
-    const tr=btn.closest('tr');
-    tr.style.display='none';
-    const ov=document.getElementById('sum-hist-overlay');
-    if(ov)_sumRefreshChips(ov);
-  };
-
-  // 還原單行（從 chip 點）
-  window._sumRestoreRow=function(rid){
-    const ov=document.getElementById('sum-hist-overlay');
-    if(!ov)return;
-    const tr=ov.querySelector(`.sum-modal-row[data-rid="${rid}"]`);
-    if(tr)tr.style.display='';
-    _sumRefreshChips(ov);
-  };
-
-  // 全部顯示
-  window._sumShowAll=function(){
-    const ov=document.getElementById('sum-hist-overlay');
-    if(!ov)return;
-    ov.querySelectorAll('.sum-modal-row').forEach(tr=>{tr.style.display='';});
-    _sumRefreshChips(ov);
-  };
-
-  window._sumOpenModal=function(){
-    const old=document.getElementById('sum-hist-overlay');
-    if(old){old.remove();return;}
-    const ov=document.createElement('div');
-    ov.id='sum-hist-overlay';
-    ov.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px';
-    ov.innerHTML=`<div style="background:white;border-radius:14px;width:98%;max-width:1400px;height:90vh;display:flex;flex-direction:column;box-shadow:0 24px 80px rgba(0,0,0,.35)">
-      <div style="padding:12px 20px;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;gap:12px">
-        <span style="font-weight:700;font-size:15px;color:#1e293b">📋 歷史明細　<span style="font-size:12px;font-weight:400;color:#94a3b8">共 ${rows.length} 筆　淡綠 = 已移入歷史</span></span>
-        <button onclick="document.getElementById('sum-hist-overlay').remove()" style="background:none;border:none;font-size:24px;color:#94a3b8;cursor:pointer;line-height:1;flex-shrink:0">×</button>
-      </div>
-      <div id="sum-chip-bar" style="display:none;flex-wrap:wrap;gap:5px;padding:8px 16px;border-bottom:1px solid #f1f5f9;flex-shrink:0;align-items:center"></div>
-      <div style="overflow:auto;flex:1;padding:0">
-        <table style="border-collapse:collapse;width:100%;font-size:13px">${thead}<tbody>${modalTbody}</tbody></table>
-      </div>
-    </div>`;
-    ov.addEventListener('click',e=>{if(e.target===ov)ov.remove();});
-    document.body.appendChild(ov);
-  };
-
-  const histBtn=rows.length?`<button onclick="window._sumOpenModal()" style="margin-bottom:10px;padding:4px 12px;background:#f8fafc;border:1.5px solid #e2e8f0;border-radius:20px;font-size:12px;color:#64748b;font-weight:600;cursor:pointer">📋 歷史明細 <span style="color:#94a3b8;font-weight:400">${rows.length} 筆</span></button>`:'';
-
-  el.innerHTML=`<div style="padding:14px 16px 16px">
-    ${histBtn}
-    <div class="tscroll"><table style="border-collapse:collapse;width:100%">
-      ${thead}
-      <tbody>${tbody}</tbody>
-    </table></div>
-    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <button onclick="openAddSummaryRowModal()" style="padding:7px 18px;border:1.5px dashed #c7d2fe;border-radius:8px;background:white;color:#5b5fcf;font-size:13px;font-weight:600;cursor:pointer">＋ 新增週次</button>
-      <span style="font-size:11px;color:#9ca3af">純利 = 毛利 − 廣告 − 營收×手續費　｜　點擊數字可編輯</span>
-    </div>
-  </div>`;
+  const months=ML.months, byShop=ML.byShop;
+  if(!months.length){ el.innerHTML=_shpOvEmpty('📊','尚無資料——先到各通路產生淨利表報表。'); return; }
+  if(!_shpOvMonth||months.indexOf(_shpOvMonth)<0) _shpOvMonth=months[months.length-1];
+  const m=_shpOvMonth, pm=shpOvPrevMonth(m), SH=SHP_OV_SHOPS;
+  const trend=[]; for(let i=SHP_OV_TREND_N-1;i>=0;i--) trend.push(_lsMonthMinus(m,i).replace('/','-'));
+  // 每家每月的狀態；還沒讀到的發 _reportEnsure
+  const cell={}; const want=[];
+  SH.forEach(s=>{ cell[s]={}; trend.forEach(x=>{ const c=_shpOvCell(s,x,byShop); cell[s][x]=c; if(c.state==='loading') want.push([s,x]); }); });
+  if(want.length) _shpOvEnsureCells(want);
+  const curC={}, prevC={}; SH.forEach(s=>{ curC[s]=cell[s][m]; prevC[s]=cell[s][pm]; });
+  const waitShops=SH.filter(s=>curC[s].state==='loading'||prevC[s].state==='loading');
+  if(waitShops.length){ el.innerHTML=_shpOvEmpty('⏳','載入中…（讀取 '+esc(waitShops.join('、'))+' '+_shpOvYmLabel(m)+' 與上個月的報表）'); return; }
+  const inc=momoPeriodIncomplete(m);
+  const cfg=MOMO_ANALYSIS_CFG, badAdsMaxH=shpOvBadAdsMaxH();
+  const T={}, PT={};
+  SH.forEach(s=>{ T[s]=curC[s].state==='loaded'?shpOvTotals(curC[s].m.rows):null; PT[s]=prevC[s].state==='loaded'?shpOvTotals(prevC[s].m.rows):null; });
+  const curHas=SH.filter(s=>T[s]), prevHas=SH.filter(s=>PT[s]);
+  const all=shpOvSumShops(SH.map(s=>({has:!!T[s],totals:T[s]}))), allPrev=shpOvSumShops(SH.map(s=>({has:!!PT[s],totals:PT[s]})));
+  const halfCur=SH.filter(s=>curC[s].state==='loaded'&&/-only$/.test(curC[s].m.source));
+  const halfPrev=SH.filter(s=>prevC[s].state==='loaded'&&/-only$/.test(prevC[s].m.source));
+  const failCur=SH.filter(s=>curC[s].state==='failed'), failPrev=SH.filter(s=>prevC[s].state==='failed');
+  const pmLbl=(+pm.slice(5,7))+'月';
+  // 比上月：任何一條不成立 ⇒ 每格都顯示「—」，原因寫在 title
+  let noCmp='';
+  if(inc) noCmp='本月尚未結束，不跟上月比較';
+  else if(halfCur.length) noCmp=halfCur.join('、')+' 本月只有半個月的報表，不跟上月比較';
+  else if(failCur.length||failPrev.length) noCmp=failCur.concat(failPrev).filter((x,i,a)=>a.indexOf(x)===i).join('、')+' 的報表讀取失敗，不跟上月比較';
+  else if(!allPrev.has) noCmp=pmLbl+'沒有報表，不比較';
+  else if(halfPrev.length) noCmp=halfPrev.join('、')+' '+pmLbl+'只有半個月的報表，不比較';
+  else if(curHas.join()!==prevHas.join()) noCmp='本月有資料的通路（'+(curHas.join('、')||'無')+'）跟'+pmLbl+'（'+(prevHas.join('、')||'無')+'）不一樣，合計不能直接比';
+  const cmp=(!noCmp&&all.has)?shpOvCmp(all,allPrev):null;
+  const dash={ txt:'—', cls:'shp-ov-flat', title:noCmp||'' };
+  const dPct=(v,gray)=>{ if(!cmp||v==null||!isFinite(v)) return dash; if(+v.toFixed(1)===0) return { txt:'持平', cls:'shp-ov-flat', title:'' };
+    return { txt:(v>=0?'▲ ':'▼ ')+Math.abs(v).toFixed(1)+'%', cls:gray?'shp-ov-flat':(v>=0?'shp-ov-up':'shp-ov-down'), title:'' }; };
+  const dPp=v=>{ if(!cmp||v==null||!isFinite(v)) return dash; if(+v.toFixed(1)===0) return { txt:'持平', cls:'shp-ov-flat', title:'' }; return { txt:(v>=0?'+':'')+v.toFixed(1)+'pp', cls:v>=0?'shp-ov-up':'shp-ov-down', title:'' }; };
+  const money=v=>(v<0?'−':'')+momoMoney(Math.abs(v));
+  const cards=all.has?[
+    { label:'總營收', info:'四家的營收合計（莫筆克售價）。', val:momoMoney(all.rev), d:dPct(cmp&&cmp.rev) },
+    { label:'總廣告費', info:'四家的商品廣告費合計（不含賣場廣告）。比上月一律灰色：廣告費變多不一定是壞事。', val:momoMoney(all.ads), sub:'佔營收 '+(all.adsRate!=null?all.adsRate.toFixed(1)+'%':'—'), d:dPct(cmp&&cmp.ads,true) },
+    { label:'總純利', info:'純利＝毛利 − 廣告費 − 手續費（營收 × 費率估算），四家合計。', val:money(all.pure), valCls:all.pure<0?'mm-neg':'', d:dPct(cmp&&cmp.pure) },
+    { label:'純利率', info:'總純利 ÷ 總營收（四家合計後再算）。', val:all.pureRate!=null?momoPct(all.pureRate):'—', d:dPp(cmp&&cmp.pureRatePp) },
+    { label:'總銷量', val:Math.round(all.qty).toLocaleString()+' 件', d:dPct(cmp&&cmp.qty) }
+  ]:[];
+  const cardHTML=cards.map(c=>'<div class="mm-kpi"><div class="mm-kpi-l">'+c.label+(c.info?' <span class="mm-info" title="'+esc(c.info)+'">?</span>':'')+'</div>'
+    +'<div class="mm-kpi-v'+(c.valCls?' '+c.valCls:'')+'">'+c.val+'</div>'+(c.sub?'<div class="shp-ov-kpi-sub">'+esc(c.sub)+'</div>':'')
+    +'<div class="mm-kpi-d '+c.d.cls+'"'+(c.d.title?' title="'+esc(c.d.title)+'"':'')+'>'+c.d.txt+'<span class="base"> vs '+esc(pmLbl)+'</span></div></div>').join('');
+  // 提示
+  const notes=[];
+  if(inc||halfCur.length){
+    const why=[]; if(inc) why.push('本月尚未結束（'+inc.day+'/'+inc.total+' 天）'); if(halfCur.length) why.push(halfCur.map(s=>s+' '+(SHP_OV_HALF_TXT[curC[s].m.source]||'')).join('、'));
+    notes.push('⚠ '+esc(why.join('；'))+'：數字是目前有的報表加總，<b>不跟上月比較、不下結論</b>。');
+  }
+  if(failCur.length) notes.push('⚠ '+esc(failCur.join('、'))+' 這個月的報表讀取失敗，合計不含它們；稍後重新整理再試。');
+  const noRep=SH.filter(s=>curC[s].state==='none');
+  if(noRep.length&&all.has) notes.push('⚠ '+esc(noRep.join('、'))+' 這個月沒有報表，合計只含有報表的通路。');
+  const noteHtml=notes.map(t=>'<div class="mm-banner mm-banner-warn shp-ov-banner">'+t+'</div>').join('');
+  // 各通路分析卡
+  const st={}; SH.forEach(s=>{ st[s]=T[s]?_shpOvSt(s,m):null; });
+  const items=SH.map(s=>{
+    const c=curC[s];
+    if(c.state!=='loaded') return { shop:s, state:c.state, topImpact:-1 };
+    const prevM=prevC[s].state==='loaded'?prevC[s].m:null;
+    const latest=Object.keys(byShop[s]||{}).sort().pop();
+    const anlz=shpOvAnalysisCalc(s, c.m, prevM, { cfg, badAdsMaxH, incomplete:!!inc, isLatest:latest===m });
+    return { shop:s, state:'loaded', anlz, T:T[s], src:c.m.source, topImpact:anlz.topImpact };
+  });
+  items.sort((a,b)=>((a.state==='loaded'?0:1)-(b.state==='loaded'?0:1))||(b.topImpact-a.topImpact));
+  const goBtn=s=>'<button class="mm-anlz-btn" onclick="shpOvGoShop(\''+s+'\')">查看 '+esc(s)+'</button>';
+  const head=(s,muted)=>'<div class="mm-anlz-head"><span class="mm-anlz-dot '+_shpOvDotCls(s)+'"></span><span class="mm-anlz-name'+(muted?' muted':'')+'">'+esc(s)+'</span></div>';
+  const anlzCards=items.map(it=>{
+    const s=it.shop;
+    if(it.state!=='loaded') return '<div class="mm-anlz-card empty">'+head(s,true)+'<div class="mm-anlz-sugg"><div class="mm-anlz-empty-hint">'+(it.state==='failed'?'這個月的報表讀取失敗':'這個月沒有報表')+'</div></div>'+goBtn(s)+'</div>';
+    const t=it.T, sv=st[s];
+    const srcTxt=it.src==='full'?'':' · <span class="shp-ov-src">'+esc(SHP_OV_HALF_TXT[it.src]||'')+'</span>';
+    const sugg=it.anlz.noAnomaly?'<div class="mm-anlz-ok">本期無異常項目</div>':it.anlz.suggestions.map(x=>'<div class="mm-anlz-sg">'+x.html+'</div>').join('');
+    return '<div class="mm-anlz-card">'+head(s,false)
+      +'<div class="mm-anlz-metrics">營收 <b>'+momoMoney(t.rev)+'</b> · 廣告費 <b>'+momoMoney(t.ads)+'</b> · 純利率 <b'+(t.pureRate!=null&&t.pureRate<0?' class="shp-ov-neg"':'')+'>'+(t.pureRate!=null?momoPct(t.pureRate):'—')+'</b>'
+      +' · 動銷率 <b class="'+sv.cls+'"'+(sv.title?' title="'+esc(sv.title)+'"':'')+'>'+esc(sv.txt)+'</b>'+srcTxt+'</div>'
+      +'<div class="mm-anlz-sugg">'+sugg+'</div>'+goBtn(s)+'</div>';
+  }).join('');
+  const anlzSection='<div class="mm-anlz-wrap"><div class="mm-anlz-title">各通路分析</div><div class="mm-anlz-grid">'+anlzCards+'</div>'
+    +'<div class="mm-anlz-foot">依影響金額排序，每家最多 2 則'+((inc||halfCur.length)?' · ⚠ 本期不完整，不產出純利率惡化':'')+'</div></div>';
+  // 圖表：近 6 個月都讀到才畫；還在讀就顯示載入中（不畫 0）
+  const trendWait=SH.some(s=>trend.some(x=>cell[s][x].state==='loading'));
+  const trendFail=[]; SH.forEach(s=>trend.forEach(x=>{ if(cell[s][x].state==='failed') trendFail.push(s+' '+_shpOvYmLabel(x)); }));
+  const mLbl=_shpOvYmLabel(m);
+  const chartCard=(title,id)=>'<div class="mm-ov-card"><div class="mm-ov-h">'+title+'</div><div class="mm-ov-canvas">'
+    +(trendWait&&/trend|margin/.test(id)?'<div class="shp-ov-chart-wait">載入中…</div>':'<canvas id="'+id+'"></canvas>')+'</div></div>';
+  const topShops=SH.filter(s=>T[s]), oddT=topShops.length%2===1;
+  const topCards=topShops.map((s,i)=>'<div class="mm-ov-card'+(oddT&&i===topShops.length-1?' mm-anlz-span':'')+'"><div class="mm-ov-h">'+esc(s)+' 銷量 Top 10（'+esc(mLbl)+'）</div><div class="mm-ov-canvas"><canvas id="shp-ov-top10-'+SH.indexOf(s)+'"></canvas></div></div>').join('');
+  const sa=all.has?_shpOvStoreAds(m, curC):null;
+  const saHtml=sa?'<div class="shp-ov-storeads" title="'+esc(STORE_ADS_TITLE)+'">賣場廣告（不分商品）本月 '+momoMoney(sa.sum)+'，未扣在純利內'+(sa.noRec.length?'（'+esc(sa.noRec.join('、'))+' 的報表沒有記錄這筆）':'')+'</div>':'';
+  const monthOpts=months.slice().reverse().map(x=>'<option value="'+esc(x)+'"'+(x===m?' selected':'')+'>'+esc(_shpOvMonthOptLabel(x,byShop))+'</option>').join('');
+  const head1='<div class="mm-row shp-ov-head"><span class="mm-field"><span class="mm-lbl">期別</span><select class="mm-sel" onchange="shpOvSetMonth(this.value)">'+monthOpts+'</select></span>'
+    +'<span class="shp-ov-right">淨利表口徑，四家合計，不含物流運費等 KPI 另扣的費用；月結以 KPI 為準'
+    +'<details class="shp-ov-info"><summary title="口徑說明">ⓘ</summary><div class="shp-ov-info-pop">'+SHP_OV_INFO_HTML+'</div></details></span></div>';
+  if(!all.has){
+    el.innerHTML=head1+noteHtml+'<div class="mm-banner mm-banner-warn shp-ov-banner">'+esc(mLbl)+' 四家都沒有'+(failCur.length?'讀得到的':'')+'報表。</div>'+anlzSection;
+    return;
+  }
+  el.innerHTML=head1+noteHtml+'<div class="mm-kpis shp-ov-kpis">'+cardHTML+'</div>'+anlzSection
+    +(trendFail.length?'<div class="shp-ov-chart-note">⚠ '+esc(trendFail.join('、'))+' 讀取失敗，圖上那幾個月不含它們。</div>':'')
+    +'<div class="mm-ov-grid">'+chartCard('營收 + 純利趨勢（近 6 個月）','shp-ov-trend')+chartCard('各通路純利率（近 6 個月）','shp-ov-margin')+'</div>'
+    +'<div class="mm-ov-grid">'+chartCard('營收佔比（'+esc(mLbl)+'）','shp-ov-pie')+chartCard('通路比較：純利率／動銷率（'+esc(mLbl)+'）','shp-ov-cmp')+'</div>'
+    +'<div class="mm-anlz-grid">'+topCards+'</div>'+saHtml;
+  _shpOvBuildCharts(m, trend, cell, curC, T, st, trendWait);
+}
+function _shpOvBuildCharts(m, trend, cell, curC, T, st, trendWait){
+  shpOvDestroyCharts();
+  if(typeof Chart==='undefined') return;
+  const SH=SHP_OV_SHOPS, col=_shpOvShopColor;
+  const mk=(id,cfg)=>{ const c=document.getElementById(id); if(c) _shpOvCharts.push(new Chart(c.getContext('2d'),cfg)); };
+  const baseOpt=extra=>Object.assign({responsive:true,maintainAspectRatio:false},extra);
+  if(!trendWait){
+    const labels=trend.map(x=>(+x.slice(5,7))+'月'+(trend.length&&x.slice(0,4)!==m.slice(0,4)?'('+x.slice(2,4)+')':''));
+    const revArr=[], pureArr=[], rateBy={}; SH.forEach(s=>{ rateBy[s]=[]; });
+    trend.forEach(x=>{ let rev=0, pure=0, has=false;
+      SH.forEach(s=>{ const c=cell[s][x]; if(c.state==='loaded'){ const t=shpOvTotals(c.m.rows); rev+=t.rev; pure+=t.pure; has=true; rateBy[s].push(t.pureRate!=null?+t.pureRate.toFixed(1):null); } else rateBy[s].push(null); });
+      revArr.push(has?Math.round(rev):null); pureArr.push(has?Math.round(pure):null); });
+    mk('shp-ov-trend',{type:'line',data:{labels,datasets:[
+      {label:'營收',data:revArr,borderColor:'#5b5fcf',backgroundColor:'#5b5fcf',tension:.3,spanGaps:false},
+      {label:'純利',data:pureArr,borderColor:'#10b981',backgroundColor:'#10b981',tension:.3,spanGaps:false}]},
+      options:baseOpt({plugins:{legend:{position:'top'}},scales:{y:{ticks:{callback:v=>momoMoney(v)}}}})});
+    mk('shp-ov-margin',{type:'line',data:{labels,datasets:SH.filter(s=>rateBy[s].some(v=>v!=null)).map(s=>({label:s,data:rateBy[s],borderColor:col(s),backgroundColor:col(s),tension:.3,spanGaps:true}))},
+      options:baseOpt({plugins:{legend:{position:'top'}},scales:{y:{ticks:{callback:v=>v+'%'}}}})});
+  }
+  const live=SH.filter(s=>T[s]&&T[s].rev>0.5);
+  mk('shp-ov-pie',{type:'doughnut',data:{labels:live,datasets:[{data:live.map(s=>Math.round(T[s].rev)),backgroundColor:live.map(col)}]},
+    options:baseOpt({plugins:{legend:{position:'right'},tooltip:{callbacks:{label:c=>c.label+' '+momoMoney(c.parsed)}}}})});
+  mk('shp-ov-cmp',{type:'bar',data:{labels:live,datasets:[
+    {label:'純利率%',data:live.map(s=>T[s].pureRate!=null?+T[s].pureRate.toFixed(1):null),backgroundColor:'#5b5fcf'},
+    {label:'動銷率%',data:live.map(s=>(st[s]&&st[s].pct!=null)?+st[s].pct.toFixed(1):null),backgroundColor:'#10b981'}]},
+    options:baseOpt({indexAxis:'y',plugins:{legend:{position:'top'},tooltip:{callbacks:{label:c=>{ const s=live[c.dataIndex]; if(c.dataset.label.indexOf('動銷')===0&&(!st[s]||st[s].pct==null)) return '動銷率 '+((st[s]&&st[s].txt)||'—'); return c.dataset.label+' '+c.parsed.x+'%'; }}}},scales:{x:{ticks:{callback:v=>v+'%'}}}})});
+  SH.filter(s=>T[s]).forEach(s=>{
+    const top=curC[s].m.rows.filter(x=>(Number(x.qty)||0)>0).slice().sort((a,b)=>(b.qty||0)-(a.qty||0)).slice(0,10).map(x=>({name:String(x.name||x.code||'—'), code:x.code, qty:Number(x.qty)||0}));
+    mk('shp-ov-top10-'+SH.indexOf(s),{type:'bar',data:{labels:top.map(x=>x.name.length>12?x.name.slice(0,12)+'…':x.name),datasets:[{label:'銷量',data:top.map(x=>Math.round(x.qty)),backgroundColor:col(s)}]},
+      options:baseOpt({indexAxis:'y',plugins:{legend:{display:false},tooltip:{callbacks:{title:c=>top[c[0].dataIndex].code+' '+top[c[0].dataIndex].name,label:c=>Math.round(c.parsed.x).toLocaleString()+' 件'}}},
+        scales:{y:{afterFit:sc=>{ try{ sc.width=Math.max(sc.width,146); }catch(e){} },ticks:{font:{size:11},autoSkip:false,crossAlign:'far'}},x:{ticks:{precision:0}}}})}); });
 }
 
 // ⚠ 此函式被主表大量使用（syncHeaderKpis / renderTable 商品列 / 合計列，共 6 處），
@@ -16476,7 +16391,7 @@ async function __kpiShopeeTaxInRestore(which,opts){
 // ── 平台費率依月份生效的回歸比對（只讀：不寫、不訂閱、不碰 DOM；名稱不以 __cloud 開頭，不影響本機防寫物件數）──
 //   __shopRateRegressionSnap()：先用 _reportEnsure 補讀 2026-01～12 的蝦皮報表（網站自己的讀取路徑），再輸出：
 //     reports['店|YYYY/MM|半月']＝{ rate:存的費率, rows:[[品號, 存的 pureProfit, 用該期費率重算的 gross−ads−rev×費率]] }
-//     summary[列 id]＝{ start, end, 店:純利（同 renderSummary 的 calcPure） }
+//     summary[列 id]＝{ start, end, 店:純利（舊週表的算法：gross − ads − rev × 該列月份費率；週表畫面已在 2026-12-14 換成通路總覽，資料留著） }
 //     kpi['YYYY-MM']＝{ 店:{ rev, fee, pure, pureRate } }、feeEst['YYYY-MM']＝{ 店:_kpiShopeeFeeEstRate }
 async function __shopRateRegressionSnap(){
   const shops=['好麻吉','玩樂','維克','森之旅'],months=[];
@@ -17979,7 +17894,7 @@ function setShop(shop,btn){
   document.querySelectorAll('.shop-content').forEach(el=>el.classList.remove('active'));
   document.getElementById('content-'+shop).classList.add('active');
   const isCross=(shop==='總表');   // 跨賣場頁面，不屬於任何單一賣場
-  // ⚡ 懶載蝦皮組（profits collection + aff_rpt）：只有進個別蝦皮賣場才需要；蝦皮總表只吃 boot 的 _summary_v1、不載。
+  // ⚡ 懶載蝦皮組（profits collection + aff_rpt）：進個別蝦皮賣場在這裡載；蝦皮總表（通路總覽）由 renderSummary 自己載（還原路徑不經 setShop）。
   //   一併載 archive（舊月）→ 月份選單往回選舊月時資料在、不回歸；切回同賣場不重訂（firebase.js 的 Set 守衛）。
   //   ⚠ archive 是否改成「真的選到舊月才載」＝段2 可再收斂；此處先確保無回歸。
   if(!isCross){ try{ window.__loadShopeeSubs && window.__loadShopeeSubs(); window.__loadArchiveSubs && window.__loadArchiveSubs(); }catch(e){} }
@@ -36068,6 +35983,7 @@ function _stFetch(shop,ym,k,job){
     delete _stFail[k];
     if(_stJobs[k]===job){clearTimeout(job.timer);delete _stJobs[k];}
     if(shop===curShop)_stCellSync(shop);
+    if(curShop==='總表')shpOvRedrawIfActive();   // 蝦皮總表的動銷率讀到了
   }).catch(()=>{});   // 不算結果：等下一次重試
 }
 // 算次數的一次：讀一次，5 秒後還沒結果就再試或宣告失敗。
@@ -36080,6 +35996,7 @@ function _stAttempt(shop,ym,k,job){
     _stFail[k]=true;
     _stWarnOnce('重試 '+_ST_ATTEMPTS+' 次都沒有結果');
     if(shop===curShop)_stCellSync(shop);
+    if(curShop==='總表')shpOvRedrawIfActive();
   },_ST_ATTEMPT_MS);
   _stFetch(shop,ym,k,job);
 }
@@ -36103,6 +36020,7 @@ function _stOnSaved(e){
   delete _stFail[k];
   if(_stJobs[k]){clearTimeout(_stJobs[k].timer);delete _stJobs[k];}
   if(d.shop===curShop)_stCellSync(d.shop);
+  if(curShop==='總表')shpOvRedrawIfActive();
 }
 function _stRead(shop,ym){
   if(!_stBound&&typeof window.addEventListener==='function'){_stBound=true;window.addEventListener('shopee-perf-saved',_stOnSaved);}
@@ -37558,15 +37476,15 @@ Object.assign(window, {
   applyFilters,applyFpNum,applyFpTxt,buildDistHtml,buildNoteCell,buildShop,calcAnalysis,calcAnalysisAll,
   calcGrowthAnalysis,checkAdsReconcile,checkReady,clearColFilter,clearPeriod,clearPeriodFromModal,closeAdsEditModal,
   closeAnaSettings,closeDeleteFileModal,closeDistModal,closeGrowthSettings,closePopup,
-  closeProfitNoteModal,closeTfDrop,closeUploadModal,commitEdit,commitNote,confirmAddSummaryRow,
+  closeProfitNoteModal,closeTfDrop,closeUploadModal,commitEdit,commitNote,
   confirmAdsEdit,confirmDeleteFile,confirmUnmatched,deleteCustomAnaRule,deleteCustomGrowthRule,
-  deleteProfitNote,deleteSummaryRow,deleteUpload,disableAnaTag,disableGrowthTag,doExport,
-  editSummaryCell,evalAnaConds,findUnmatchedAds,fmKey,fmtAds,fmtN,g,generate,getAnaThresh,
+  deleteProfitNote,deleteUpload,disableAnaTag,disableGrowthTag,doExport,
+  evalAnaConds,findUnmatchedAds,fmKey,fmtAds,fmtN,g,generate,getAnaThresh,
   getCustomAnaRules,getCustomGrowthRules,getDays,getDisabledAnaTags,getDisabledGrowthTags,
   getEdits,getGrowthThresh,getHiddenCols,getNotes,getPeriodLabel,getPlatformRate,getPrevPeriodKey,
   getPrevPeriodMap,getSummaryRows,getTagFilters,gg,initProfitPeriodControls,initShopUI,
   loadIntoUI,lsHasAny,lsKey,lsLoad,lsSave,markCard,num,onFile,onGlobalFile,onGlobalGenerate,
-  onHalfChange,onMapFile,onMonthChange,openAddSummaryRowModal,openAnaSettings,openColPicker,
+  onHalfChange,onMapFile,onMonthChange,openAnaSettings,openColPicker,
   onTestPeriodChange,   // 測試通路期間列的 inline onchange 用，缺了會 ReferenceError、輸入框靜默失效
   openTestShopHelp,closeTestShopHelp,    // 測試通路期間列 ⓘ 與彈窗關閉鈕的 inline onclick 用，缺了會 ReferenceError、按鈕靜默失效
   openKpiCmpHelp,closeKpiCmpHelp,        // 頂端「ⓘ 比較基準」+ 表頭三顆 ? + 彈窗關閉鈕的 inline onclick 用，同上
@@ -37575,7 +37493,7 @@ Object.assign(window, {
   openTestSettings,closeTestSettings,addTestDraftCond,removeTestDraftCond,deleteTestDraftRule,addTestDraftRule,saveTestSettings,
   openUploadModal,outsideClick,parseAdsCsv,patchRow,pill,readGrowthNewConds,readNewConds,
   reapplyAnaToAll,recalcRow,removeGroupAds,removeGrowthCond,removeNewCond,renderAnaModalBody,
-  renderColPicker,renderGroupAdsCards,renderGrowthModalBody,renderPnmList,renderSummary,
+  renderColPicker,renderGroupAdsCards,renderGrowthModalBody,renderPnmList,renderSummary,shpOvSetMonth,shpOvGoShop,   // 蝦皮｜總表（通路總覽）的月份下拉與「查看 {通路}」：都是檢視，不寫資料
   renderTable,resetHiddenCols,resetUploadCards,restoreAnaTag,restoreGrowthTag,saveAnaSettings,
   buildKpiTabHtml,renderKpiTab,getKpiRows,kpiWriteCell,__kpiMigrateToV2,setKpiViewMode,setKpiYear,
   toggleKpiGroup,editKpiFieldNote,__kpiSmokeTest,setKpiYM,
@@ -37583,7 +37501,7 @@ Object.assign(window, {
   kpiAnomToggle,kpiAnomFocus,kpiAnomGuide,kpiAnomAck,__kpiAnomalyReport,kpiAckToggle,kpiAckOnlyToggle,__kpiAckReport,   // 填寫模式異常警示：標題按鈕／清單／ⓘ 警示規則的 inline onclick＋Console 只讀觀測點
   kpiMomoAutoFill,kpiAutoChk,kpiShopeeAutoFill,kpiFridayUpload,kpiFridayAutoFill,__kpiFridayRestore,__kpiFridayRestoreI,fridayKpiFromRecon,fridayParseWorkbook,kpiFridayOpenMissingCostPanel,kpiFridayMissCostSave,kpiBooksUpload,kpiBooksAutoFill,__kpiBooksRestore,kpiBooksOpenMissingCostPanel,kpiBooksMissCostSave,booksKpiFromRecon,booksParseWorkbook,kpiPchomeAutoFill,__kpiPchomeRestore,pchomeKpiFromRecon,kpiCoupangAutoFill,__kpiCoupangRestore,kpiCoupangBuyoutAutoFill,kpiCoupangBuyoutGoFix,__kpiCoupangBuyoutRestore,__kpiCoupangBuyoutAutoSnap,coupangBuyoutKpiFromBill,coupangKpiFromProfit,__cupKpiReturnsDiff,__kpiCoupangAutoSnap,kpiCoupangOpenMissingCostPanel,kpiCoupangMissCostSave,kpiYearDownloadExcel,__kpiShopeeRestore,__kpiShopeeFeeMigrate,__kpiMomoAutofillBacktest,__kpiMomoRestore,kpiInfoPos,__kpiMomoMaterialMigrate,__kpiMomoTaxMigrate,__kpiMaterialClear,__kpiMaterialClearRestore,__kpiCommonRegressionSnap,__kpiShopeeRegressionSnap,__shopRateRegressionSnap,__unsoldRegressionSnap,openUnsoldModal,closeUnsoldModal,unsoldSetMonth,unsoldReload,unsoldExportExcel,__shopeeUnsoldSnap,openZeroSalesModal,closeZeroSalesModal,zeroSalesSetMonth,zeroSalesExportExcel,__momoZeroSnap,openCoupangZeroModal,closeCoupangZeroModal,coupangZeroSetMonth,coupangZeroExportExcel,__cupZeroSnap,cupZeroOptlogAdd,cupZeroOptlogDelete,cupZeroOptlogCellEdit,cupZeroOptlogCellSave,cupZeroOptlogCellCancel,cupZeroOptlogCellDraft,cupZeroOptlogListOpen,cupZeroOptlogListClose,__cupZeroOptlogSnap,openPchomeZeroModal,closePchomeZeroModal,pchomeZeroSetMonth,pchomeZeroExportExcel,__pchomeZeroSnap,__kpiShopeeTaxInMigrate,__kpiShopeeTaxInRestore,__kpiCommonTaxInMigrate,__kpiCommonTaxInRestore,
   saveAnaThresh,saveCustomAnaRules,saveCustomGrowthRules,saveEdits,saveGroupAdsMeta,
-  saveGrowthSettings,saveGrowthThresh,saveNotes,saveSummaryRows,saveTagFilters,setColFilter,
+  saveGrowthSettings,saveGrowthThresh,saveNotes,saveTagFilters,setColFilter,
   closeCoupangDist,closeCoupangUpload,generateCoupang,cupGeneratePreview,cupCancelUpload,cupSyncToCloud,onCupPiMasterFile,cupApplyProductsMaster,cupCancelProductsMaster,onCoupangFile,onCupHalfChange,onCupMonthChange,onCupNoteChange,openCoupangDist,openCoupangUpload,setCoupangShop,setKpis,setMomoShop,setShop,restoreProfitView,setSort,setSearch,searchInput,setSearchScope,searchClear,setSpin,setTagFilter,shopHTML,showMapWarnBanner,showReconcileDetail,splitCSV,
   // 對帳分頁的三個 inline handler（分頁鈕 onclick / 四個檔案 input 的 onchange / 全部清除鈕）。
   //   ⚠ setReconTab 還會被 restoreProfitView 用 typeof 檢查後呼叫 —— 沒掛上去的話那條還原分支

@@ -2617,3 +2617,34 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .cup-np-sug-v{font-size:20px;color:var(--text);font-variant-numeric:tabular-nums;}
 .cup-np-why-s{font-size:12px;color:var(--text-muted);}
 .cup-np-foot{font-size:11px;color:var(--text-muted);line-height:1.6;}
+/* 蝦皮｜總表（通路總覽，2026-12-14 第 2 塊；取代人工週表）：版面用現成的 mm-*（照酷澎總表），這裡只補四家通路點的顏色、比上月顏色、口徑說明與幾個間距。只用 :root 變數，不碰 --bg。 */
+:root{--shp-ov-c0:#5b5fcf;--shp-ov-c1:#10b981;--shp-ov-c2:#f59e0b;--shp-ov-c3:#64748b;--shp-ov-pad:14px 16px 16px;--shp-ov-pop-w:min(360px,86vw);--shp-ov-pop-z:50;--shp-ov-kpi-min:110px;}   /* 四家顏色＝profit.js SHOPS[].color（圖表用同一組） */
+.shop-content.shp-ov{padding:var(--shp-ov-pad);}
+.shp-ov-dot-0{background:var(--shp-ov-c0);}
+.shp-ov-dot-1{background:var(--shp-ov-c1);}
+.shp-ov-dot-2{background:var(--shp-ov-c2);}
+.shp-ov-dot-3{background:var(--shp-ov-c3);}
+.shp-ov-dot-none{background:var(--text-faint);}
+.shp-ov-up{color:var(--success);}
+.shp-ov-down{color:var(--danger);}
+.shp-ov-flat{color:var(--text-muted);}
+.shp-ov-muted,.mm-anlz-metrics b.shp-ov-muted{color:var(--text-muted);font-weight:600;}
+.shp-ov-neg,.mm-anlz-metrics b.shp-ov-neg{color:var(--danger);}
+.shp-ov-src{font-size:11px;color:var(--warn);}
+.shp-ov-head{margin-bottom:12px;align-items:center;}
+.shp-ov-right{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:1.5;color:var(--text-muted);}
+.shp-ov-info{position:relative;}
+.shp-ov-info>summary{list-style:none;cursor:pointer;color:var(--text-muted);font-size:14px;}
+.shp-ov-info>summary::-webkit-details-marker{display:none;}
+.shp-ov-info[open]>summary{color:var(--text);}
+.shp-ov-info-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:var(--shp-ov-pop-z);width:var(--shp-ov-pop-w);padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);box-shadow:var(--shadow);color:var(--text);font-size:12px;line-height:1.6;}
+.shp-ov-info-list{margin:0;padding-left:18px;}
+.shp-ov-info-list li+li{margin-top:4px;}
+.shp-ov-banner{margin-bottom:10px;}
+.shp-ov-kpis{margin-bottom:16px;}
+.shp-ov-kpis>.mm-kpi{min-width:var(--shp-ov-kpi-min);}   /* 五格（MOMO／酷澎是四格）：1024 寬時一排放得下 */
+.shp-ov-kpi-sub{font-size:11px;color:var(--text-muted);}
+.shp-ov-chart-wait{display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;color:var(--text-muted);}
+.shp-ov-chart-note{margin-bottom:10px;font-size:12px;color:var(--warn);}
+.shp-ov-storeads{font-size:12px;line-height:1.6;color:var(--text-muted);}
+@media (max-width:720px){ .shp-ov-right{position:relative;margin-left:0;} .shp-ov-info{position:static;} .shp-ov-info-pop{left:0;right:0;width:auto;} }   /* 窄螢幕：說明框對齊整行口徑文字，不超出畫面 */

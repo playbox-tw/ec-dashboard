@@ -44,7 +44,7 @@ Object.assign(App, {
       } else if (typeof SHOPS !== 'undefined') {
         // 已 ready（profit.js 載完、守衛都在）→ 不再一次載滿 13 collection（手機 OOM 根因）。重量級訂閱改由平台切換函式
         //   按組懶載：setShop→蝦皮組 / setMomoShop→MOMO組 / setCoupangShop→酷澎組。下面 setTimeout 裡的 restoreProfitView
-        //   會叫「還原到的那個平台」對應 setter → 只載那一組；落在蝦皮總表（預設、無還原）時不載任何重量級組（只吃 boot 的 _summary_v1）。
+        //   會叫「還原到的那個平台」對應 setter → 只載那一組；落在蝦皮總表（預設、無還原）時由 renderSummary（通路總覽，2026-12-14 起）自己載蝦皮組；還原到 MOMO／酷澎時總表已不是 active，renderSummary 不畫也不載。
         setTimeout(() => {
           try {
             SHOPS.forEach(s => {

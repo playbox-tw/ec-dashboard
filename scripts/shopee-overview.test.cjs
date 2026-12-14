@@ -43,10 +43,10 @@ ok(T.SHP_OV_SHOPS.indexOf('測試通路')<0,'不含測試通路');
   const m2=T.shpOvMergeMonth({second:[R('A',1,100,40,0)],first:[]}); eq(m2.source,'second-only','只有下半（空陣列當沒有）');
   const m3=T.shpOvMergeMonth({}); eq(m3.source,'none','沒有報表'); eq(m3.rows,[],'沒有列'); eq(m3.stockFrom,null,'沒有庫存來源');
   const m4=T.shpOvMergeMonth({full:[],first:[R('A',1,100,40,0)],second:[R('A',1,100,40,0)]}); eq(m4.source,'halves','full 是空陣列 ⇒ 用半月'); }
-// fromMobic:false 的列：庫存 0 不是真的 0；品號空白丟掉；字串數字照加
+// fromMobic:false 的列：庫存 0 不是真的 0；品號空白的列保留（第 2 塊修正，見下方）；字串數字照加
 { const m=T.shpOvMergeMonth({full:[R('A',0,0,0,30,{fromMobic:false,stock:0}),R('',1,1,1,0),{code:' B ',qty:'2',rev:'100',gross:'50',adsFee:'0',platFee:'20',pureProfit:'30',fromMobic:true,stock:'3'}]});
   const a=m.rows.find(r=>r.code==='A'), b=m.rows.find(r=>r.code==='B');
-  ok(a.fromMobic===false&&a.stock===null,'fromMobic:false 不帶庫存'); eq(m.rows.length,2,'品號空白丟掉');
+  ok(a.fromMobic===false&&a.stock===null,'fromMobic:false 不帶庫存'); eq(m.rows.length,3,'品號空白的列保留');
   ok(b.qty===2&&b.rev===100&&b.pureProfit===30&&b.stock===3,'字串數字、品號 trim'); }
 
 // ── 合計：比率合計後再算 ──
@@ -115,6 +115,17 @@ const ana=(cur,prev,o)=>T.shpOvAnalysisCalc('好麻吉',cur,prev,Object.assign({
 { const a=ana(T.shpOvMergeMonth({}),null); ok(!a.hasProducts&&a.suggestions.length===0,'沒有報表');
   const b=ana(M([R('OK',5,1000,600,0)]),null); ok(b.noAnomaly&&b.topImpact===0,'本期無異常'); }
 
+// ── 品號空白的列（2026-01～03 有些報表整份都沒有品號）：每列各自保留、不丟，合計跟淨利表五格一樣 ──
+{ const first=[R('',3,300,120,10,{name:'甲'}),R('',2,200,80,0,{name:'乙'}),R('A',1,100,40,0)], second=[R('',4,400,160,20,{name:'甲'}),R('A',1,100,40,0)];
+  const m=T.shpOvMergeMonth({first,second});
+  eq(m.rows.length,4,'空白品號每列一筆、有品號的照合併'); ok(m.rows.filter(r=>r.code==='').length===3,'空白品號不跨半月合併');
+  const t=T.shpOvTotals(m.rows); ok(t.rev===1100&&t.qty===11&&t.ads===30,'合計含空白品號的列');
+  ok(m.rows.filter(r=>r.code==='').every(r=>r.stock===null),'空白品號不帶庫存');
+  const full=T.shpOvMergeMonth({full:[R('',5,500,100,0,{name:'丙'}),R('',1,0,0,50,{name:'丁',fromMobic:false})]});
+  eq(full.rows.length,2,'整月整份空白品號也都在'); near(T.shpOvTotals(full.rows).pure,(100-0-100)+(0-50-0),'純利含只有廣告的空白列');
+  const a=ana(full,null,{}); ok(a.counts.r1.n===1&&/丁/.test(a.suggestions.find(x=>x.key==='r1').html),'空白品號顯示品名');
+  const p=T.shpOvMergeMonth({full:[R('',5,500,300,0,{name:'丙'})]});
+  ok(ana(full,p,{}).counts.r3.n===0,'空白品號不比純利率惡化'); }
 // ── ts 目錄 → 各家月份：只留四家、測試通路與其他 key 丟掉 ──
 { const m=T.shpOvIndexMonths({'ec|好麻吉|2026/10|second':1,'ec|好麻吉|2026/10|first':2,'ec|維克|2026/09|full':3,'ec|測試通路|2026/10|full':4,
     'ectest|測試通路|2026/10|x':5,'ec|filemeta|好麻吉':6,'ec|玩樂|2026/1|full':7,'ec_notes|好麻吉|2026/10|full':8});
