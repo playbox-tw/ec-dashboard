@@ -10830,6 +10830,41 @@ function shpOvIndexMonths(map){
   SHP_OV_SHOPS.forEach(s=>Object.keys(out[s]).forEach(ym=>out[s][ym].sort((a,b)=>rank[a]-rank[b])));
   return out;
 }
+// ── 期別標示（2026-12-15）：只改字，不改數字與口徑 ──
+// 目錄裡一家一月有哪幾份（['first','second','full'] 的子集）→ source，規則同 shpOvMergeMonth（有整月用整月；上下半都有＝halves）。
+//   ⚠ 目錄只知道「有這份」，不知道裡面是不是空的；下拉用目錄（不為了下拉多讀報表），畫面上的提示用 shpOvMergeMonth 的 source。
+function shpOvIndexSource(halves){
+  const h=halves||[];
+  if(h.indexOf('full')>=0) return 'full';
+  const f=h.indexOf('first')>=0, s=h.indexOf('second')>=0;
+  return f&&s?'halves':(f?'first-only':(s?'second-only':'none'));
+}
+// 月份下拉的括號字（不含括號）。sources＝四家的 source 陣列（'none' 也可以放）。
+//   任一家整月 ⇒ ''（只寫月份，不管別家是不是半月）；
+//   沒有整月、有一家是 halves ⇒ '上下半月加總'（別家只有半月也一樣，半月的店在頁面黃色橫幅另外講）；
+//   只有 first-only ⇒ '只有上半月'；只有 second-only ⇒ '只有下半月'；兩種都有（不同家）⇒ '只有半個月'；全部 none ⇒ ''。
+function shpOvMonthTag(sources){
+  const S=sources||[];
+  if(S.indexOf('full')>=0) return '';
+  if(S.indexOf('halves')>=0) return '上下半月加總';
+  const f=S.indexOf('first-only')>=0, s=S.indexOf('second-only')>=0;
+  return f&&s?'只有半個月':(f?'只有上半月':(s?'只有下半月':''));
+}
+// 灰字說明：這個月是上下半月加總的通路（halvesShops＝店名陣列，依 SHP_OV_SHOPS 順序）；沒有 ⇒ ''。
+function shpOvHalvesNote(halvesShops){
+  const a=halvesShops||[]; if(!a.length) return '';
+  return a.join('、')+'：這個月沒有整月報表，數字由上半月＋下半月報表加總，一樣是完整一個月。';
+}
+// 黃色橫幅裡每家半月的字（first-only／second-only）。
+function shpOvHalfOnlyTxt(shop, source){ return shop+' 這個月目前只有'+(source==='second-only'?'下半月':'上半月')+'報表'; }
+// 分析卡動銷率後面的小字：整月、上下半月加總都不標；只有半月才標。
+function shpOvSrcTag(source){ return (source==='first-only'||source==='second-only')?SHP_OV_HALF_TXT[source]:''; }
+// 總銷量格的小字：有報表的列全部 qty 都是 0（舊報表沒記銷量）⇒ true。rowsList＝各家 rows 陣列；一列都沒有 ⇒ false。
+function shpOvQtyMissing(rowsList){
+  let n=0;
+  for(const rows of (rowsList||[])) for(const r of (rows||[])){ n++; if((Number(r&&r.qty)||0)!==0) return false; }
+  return n>0;
+}
 /* ═══ SHP-OV-PURE-END ═══ */
 // ── 讀取端包裝（只讀：lsLoad／_reportEnsure／_reportCloudIndex，不另開雲端讀取路徑、不寫任何東西）──
 // 月份清單：{ state, byShop, months }。目錄 state 不是 ok ⇒ byShop／months 都是 null（不能推論沒有報表）。months＝任一家有報表的月份，舊到新。
@@ -10910,12 +10945,10 @@ function shpOvSetMonth(v){ _shpOvMonth=v; _shpOvRender(); }
 function _shpOvShopColor(shop){ const i=SHP_OV_SHOPS.indexOf(shop); let v=''; try{ if(i>=0) v=getComputedStyle(document.documentElement).getPropertyValue('--shp-ov-c'+i).trim(); }catch(e){} if(v) return v; const s=SHOPS.find(x=>x.id===shop); return (s&&s.color)||'#5b5fcf'; }
 function _shpOvDotCls(shop){ const i=SHP_OV_SHOPS.indexOf(shop); return i>=0?'shp-ov-dot-'+i:'shp-ov-dot-none'; }
 function _shpOvYmLabel(ym){ return ym.slice(0,4)+'/'+ym.slice(5,7); }
-// 月份下拉的字：有任何一家有整月 ⇒ 只寫月份；都沒有整月 ⇒ 標出有的是哪幾個半月（例「2026/12（上半月）」）
+// 月份下拉的字：每家先照目錄算 source（shpOvIndexSource），括號字見 shpOvMonthTag（任一家整月 ⇒ 只寫月份）。
 function _shpOvMonthOptLabel(ym, byShop){
-  const hs=new Set(); SHP_OV_SHOPS.forEach(s=>((byShop[s]||{})[ym]||[]).forEach(h=>hs.add(h)));
-  const lbl=_shpOvYmLabel(ym);
-  if(hs.has('full')||!hs.size) return lbl;
-  return lbl+'（'+(hs.has('first')&&hs.has('second')?'上＋下半月':(hs.has('first')?'上半月':'下半月'))+'）';
+  const tag=shpOvMonthTag(SHP_OV_SHOPS.map(s=>shpOvIndexSource((byShop[s]||{})[ym])));
+  return _shpOvYmLabel(ym)+(tag?'（'+tag+'）':'');
 }
 // 這家這個月現在能不能用：{ state:'loaded'|'none'|'loading'|'failed', m:shpOvMergeMonth 結果（loaded／none 才有） }
 //   窗口外、目錄說這家這個月沒有報表 ⇒ none（不讀）；其他一律看 _reportMonthState，loaded 才讀 lsLoad。
@@ -11033,7 +11066,7 @@ function _shpOvRender(){
     { label:'總廣告費', info:'四家的商品廣告費合計（不含賣場廣告）。比上月一律灰色：廣告費變多不一定是壞事。', val:momoMoney(all.ads), sub:'佔營收 '+(all.adsRate!=null?all.adsRate.toFixed(1)+'%':'—'), d:dPct(cmp&&cmp.ads,true) },
     { label:'總純利', info:'純利＝毛利 − 廣告費 − 手續費（營收 × 費率估算），四家合計。', val:money(all.pure), valCls:all.pure<0?'mm-neg':'', d:dPct(cmp&&cmp.pure) },
     { label:'純利率', info:'總純利 ÷ 總營收（四家合計後再算）。', val:all.pureRate!=null?momoPct(all.pureRate):'—', d:dPp(cmp&&cmp.pureRatePp) },
-    { label:'總銷量', val:Math.round(all.qty).toLocaleString()+' 件', d:dPct(cmp&&cmp.qty) }
+    { label:'總銷量', val:Math.round(all.qty).toLocaleString()+' 件', sub:shpOvQtyMissing(curHas.map(s=>curC[s].m.rows))?'舊報表沒有記錄銷量':'', d:dPct(cmp&&cmp.qty) }
   ]:[];
   const cardHTML=cards.map(c=>'<div class="mm-kpi"><div class="mm-kpi-l">'+c.label+(c.info?' <span class="mm-info" title="'+esc(c.info)+'">?</span>':'')+'</div>'
     +'<div class="mm-kpi-v'+(c.valCls?' '+c.valCls:'')+'">'+c.val+'</div>'+(c.sub?'<div class="shp-ov-kpi-sub">'+esc(c.sub)+'</div>':'')
@@ -11041,13 +11074,16 @@ function _shpOvRender(){
   // 提示
   const notes=[];
   if(inc||halfCur.length){
-    const why=[]; if(inc) why.push('本月尚未結束（'+inc.day+'/'+inc.total+' 天）'); if(halfCur.length) why.push(halfCur.map(s=>s+' '+(SHP_OV_HALF_TXT[curC[s].m.source]||'')).join('、'));
+    const why=[]; if(inc) why.push('本月尚未結束（'+inc.day+'/'+inc.total+' 天）'); if(halfCur.length) why.push(halfCur.map(s=>shpOvHalfOnlyTxt(s,curC[s].m.source)).join('、'));
     notes.push('⚠ '+esc(why.join('；'))+'：數字是目前有的報表加總，<b>不跟上月比較、不下結論</b>。');
   }
   if(failCur.length) notes.push('⚠ '+esc(failCur.join('、'))+' 這個月的報表讀取失敗，合計不含它們；稍後重新整理再試。');
   const noRep=SH.filter(s=>curC[s].state==='none');
   if(noRep.length&&all.has) notes.push('⚠ '+esc(noRep.join('、'))+' 這個月沒有報表，合計只含有報表的通路。');
   const noteHtml=notes.map(t=>'<div class="mm-banner mm-banner-warn shp-ov-banner">'+t+'</div>').join('');
+  // 灰字（不是橫幅）：上下半月加總的通路，放在口徑說明那一列下面
+  const halvesTxt=shpOvHalvesNote(SH.filter(s=>curC[s].state==='loaded'&&curC[s].m.source==='halves'));
+  const halvesHtml=halvesTxt?'<div class="shp-ov-halves-note">'+esc(halvesTxt)+'</div>':'';
   // 各通路分析卡
   const st={}; SH.forEach(s=>{ st[s]=T[s]?_shpOvSt(s,m):null; });
   const items=SH.map(s=>{
@@ -11065,7 +11101,7 @@ function _shpOvRender(){
     const s=it.shop;
     if(it.state!=='loaded') return '<div class="mm-anlz-card empty">'+head(s,true)+'<div class="mm-anlz-sugg"><div class="mm-anlz-empty-hint">'+(it.state==='failed'?'這個月的報表讀取失敗':'這個月沒有報表')+'</div></div>'+goBtn(s)+'</div>';
     const t=it.T, sv=st[s];
-    const srcTxt=it.src==='full'?'':' · <span class="shp-ov-src">'+esc(SHP_OV_HALF_TXT[it.src]||'')+'</span>';
+    const srcTag=shpOvSrcTag(it.src), srcTxt=srcTag?' · <span class="shp-ov-src">'+esc(srcTag)+'</span>':'';
     const sugg=it.anlz.noAnomaly?'<div class="mm-anlz-ok">本期無異常項目</div>':it.anlz.suggestions.map(x=>'<div class="mm-anlz-sg">'+x.html+'</div>').join('');
     return '<div class="mm-anlz-card">'+head(s,false)
       +'<div class="mm-anlz-metrics">營收 <b>'+momoMoney(t.rev)+'</b> · 廣告費 <b>'+momoMoney(t.ads)+'</b> · 純利率 <b'+(t.pureRate!=null&&t.pureRate<0?' class="shp-ov-neg"':'')+'>'+(t.pureRate!=null?momoPct(t.pureRate):'—')+'</b>'
@@ -11089,10 +11125,10 @@ function _shpOvRender(){
     +'<span class="shp-ov-right">淨利表口徑，四家合計，不含物流運費等 KPI 另扣的費用；月結以 KPI 為準'
     +'<details class="shp-ov-info"><summary title="口徑說明">ⓘ</summary><div class="shp-ov-info-pop">'+SHP_OV_INFO_HTML+'</div></details></span></div>';
   if(!all.has){
-    el.innerHTML=head1+noteHtml+'<div class="mm-banner mm-banner-warn shp-ov-banner">'+esc(mLbl)+' 四家都沒有'+(failCur.length?'讀得到的':'')+'報表。</div>'+anlzSection;
+    el.innerHTML=head1+halvesHtml+noteHtml+'<div class="mm-banner mm-banner-warn shp-ov-banner">'+esc(mLbl)+' 四家都沒有'+(failCur.length?'讀得到的':'')+'報表。</div>'+anlzSection;
     return;
   }
-  el.innerHTML=head1+noteHtml+'<div class="mm-kpis shp-ov-kpis">'+cardHTML+'</div>'+anlzSection
+  el.innerHTML=head1+halvesHtml+noteHtml+'<div class="mm-kpis shp-ov-kpis">'+cardHTML+'</div>'+anlzSection
     +(trendFail.length?'<div class="shp-ov-chart-note">⚠ '+esc(trendFail.join('、'))+' 讀取失敗，圖上那幾個月不含它們。</div>':'')
     +'<div class="mm-ov-grid">'+chartCard('營收 + 純利趨勢（近 6 個月）','shp-ov-trend')+chartCard('各通路純利率（近 6 個月）','shp-ov-margin')+'</div>'
     +'<div class="mm-ov-grid">'+chartCard('營收佔比（'+esc(mLbl)+'）','shp-ov-pie')+chartCard('通路比較：純利率／動銷率（'+esc(mLbl)+'）','shp-ov-cmp')+'</div>'

@@ -8,7 +8,7 @@ const between=(a,b)=>{ const i=src.indexOf(a), j=src.indexOf(b,i); if(i<0||j<0) 
 const line=re=>{ const m=src.match(re); if(!m) throw new Error('找不到 '+re); return m[0]; };
 const code=[ line(/^const MOMO_ANALYSIS_CFG=.*$/m), line(/^const _momoEsc=.*$/m), line(/^function momoMoney\(v\)\{.*$/m),
   between('/* ═══ SHP-OV-PURE-BEGIN','/* ═══ SHP-OV-PURE-END ═══ */'),
-  'return { SHP_OV_SHOPS, shpOvPrevMonth, shpOvMergeMonth, shpOvTotals, shpOvSumShops, shpOvCmp, shpOvAnalysisCalc, shpOvIndexMonths, CFG:MOMO_ANALYSIS_CFG };' ].join('\n');
+  'return { SHP_OV_SHOPS, shpOvPrevMonth, shpOvMergeMonth, shpOvTotals, shpOvSumShops, shpOvCmp, shpOvAnalysisCalc, shpOvIndexMonths, shpOvIndexSource, shpOvMonthTag, shpOvHalvesNote, shpOvHalfOnlyTxt, shpOvSrcTag, shpOvQtyMissing, SHP_OV_HALF_TXT, CFG:MOMO_ANALYSIS_CFG };' ].join('\n');
 const T=new Function(code)();
 let n=0; const ok=(c,m)=>{ assert.ok(c,m); n++; }; const eq=(a,b,m)=>{ assert.deepStrictEqual(a,b,m); n++; };
 const near=(a,b,m)=>{ assert.ok(Math.abs(a-b)<1e-9, m+'：'+a+' ≠ '+b); n++; };
@@ -132,5 +132,51 @@ const ana=(cur,prev,o)=>T.shpOvAnalysisCalc('好麻吉',cur,prev,Object.assign({
   eq(Object.keys(m),['好麻吉','玩樂','森之旅','維克'],'只有四家'); eq(m['好麻吉'],{'2026-10':['first','second']},'半月排序');
   eq(m['維克'],{'2026-09':['full']},'整月'); eq(m['玩樂'],{},'格式不對的 key 丟掉'); ok(!('測試通路' in m),'測試通路排除'); }
 eq(T.shpOvPrevMonth('2026-01'),'2025-12','跨年'); eq(T.shpOvPrevMonth('2026-11'),'2026-10','上個月'); eq(T.shpOvPrevMonth('x'),null,'格式不對');
+
+// ── 期別標示（2026-12-15）：只改字 ──
+// 目錄 → source，規則同 shpOvMergeMonth
+eq(T.shpOvIndexSource(['first','second','full']),'full','有整月＝full'); eq(T.shpOvIndexSource(['first','second']),'halves','上下都有＝halves');
+eq(T.shpOvIndexSource(['first']),'first-only','只有上半'); eq(T.shpOvIndexSource(['second']),'second-only','只有下半');
+eq(T.shpOvIndexSource([]),'none','空'); eq(T.shpOvIndexSource(undefined),'none','沒有這個月');
+{ const rep={ first:[R('A',1,1,1,0)], second:[R('A',1,1,1,0)] }; [['first'],['second'],['first','second'],['full']].forEach(h=>{
+    const r={}; h.forEach(k=>{ r[k]=rep[k]||[R('A',1,1,1,0)]; }); eq(T.shpOvIndexSource(h),T.shpOvMergeMonth(r).source,'目錄 source＝合併 source：'+h.join('+')); }); }
+// 下拉括號字
+eq(T.shpOvMonthTag(['full','full','full','full']),'','全部整月 ⇒ 不加字');
+eq(T.shpOvMonthTag(['full','full','full','halves']),'','有一家整月、別家上下半月 ⇒ 不加字（2026/08 維克）');
+eq(T.shpOvMonthTag(['full','first-only','none','none']),'','有一家整月、別家只有上半月 ⇒ 不加字（照原本：任一家整月就只寫月份）');
+eq(T.shpOvMonthTag(['halves','halves','halves','none']),'上下半月加總','2026/01：三家上下半月、維克沒報表');
+eq(T.shpOvMonthTag(['halves','first-only','none','none']),'上下半月加總','沒有整月、有一家 halves、另一家只有上半月 ⇒ 上下半月加總（半月那家看黃色橫幅）');
+eq(T.shpOvMonthTag(['first-only','first-only','none','none']),'只有上半月','只有上半月');
+eq(T.shpOvMonthTag(['none','second-only','none','none']),'只有下半月','只有下半月');
+eq(T.shpOvMonthTag(['first-only','second-only','none','none']),'只有半個月','不同家各有一個半月 ⇒ 只有半個月（原本會標「上＋下半月」）');
+eq(T.shpOvMonthTag(['none','none','none','none']),'','都沒有');
+// 灰字
+eq(T.shpOvHalvesNote(['好麻吉','玩樂','森之旅']),'好麻吉、玩樂、森之旅：這個月沒有整月報表，數字由上半月＋下半月報表加總，一樣是完整一個月。','灰字只列加總的通路');
+eq(T.shpOvHalvesNote([]),'','沒有加總的通路 ⇒ 不顯示');
+// 黃色橫幅（只有半月的店）
+eq(T.shpOvHalfOnlyTxt('好麻吉','first-only'),'好麻吉 這個月目前只有上半月報表','橫幅：只有上半月');
+eq(T.shpOvHalfOnlyTxt('維克','second-only'),'維克 這個月目前只有下半月報表','橫幅：只有下半月');
+// 分析卡動銷率後面的字
+eq(T.shpOvSrcTag('full'),'','整月不標'); eq(T.shpOvSrcTag('halves'),'','上下半月加總不再標');
+eq(T.shpOvSrcTag(T.shpOvMergeMonth({first:[R('A',1,1,1,0)]}).source),'只有上半月','只有上半月');
+eq(T.shpOvSrcTag(T.shpOvMergeMonth({second:[R('A',1,1,1,0)]}).source),'只有下半月','只有下半月');
+eq(T.shpOvSrcTag('none'),'','沒有報表不標');
+// 總銷量小字
+ok(T.shpOvQtyMissing([[R('A',0,100,40,0),R('B',0,50,20,0)],[R('C',0,10,1,0)]]),'全部 qty 0 ⇒ 舊報表沒有記錄銷量');
+ok(!T.shpOvQtyMissing([[R('A',0,100,40,0)],[R('C',1,10,1,0)]]),'有一列有銷量 ⇒ 不標');
+ok(!T.shpOvQtyMissing([[],[]]),'一列都沒有 ⇒ 不標'); ok(!T.shpOvQtyMissing([[{code:'A',qty:'0'},{code:'B'}],[{code:'C',qty:'2'}]]),'字串數字也看');
+ok(T.shpOvQtyMissing([[{code:'A',qty:'0'},{code:'B'}]]),'qty 空白當 0');
+// 畫面接線（原始碼檢查）：下拉、灰字、分析卡、總銷量都走上面的純函式
+{ const fn=name=>{ const i=src.indexOf('function '+name+'('); if(i<0) throw new Error('找不到 '+name); return src.slice(i, src.indexOf('\nfunction ', i+10)); };
+  const lab=fn('_shpOvMonthOptLabel'), rend=fn('_shpOvRender');
+  ok(/shpOvMonthTag\(/.test(lab)&&/shpOvIndexSource\(/.test(lab),'下拉用 shpOvMonthTag＋shpOvIndexSource');
+  ok(!/上＋下半月/.test(lab),'舊字「上＋下半月」拿掉');
+  eq((rend.match(/head1\+halvesHtml\+noteHtml/g)||[]).length,2,'灰字在口徑說明那一列下面（有資料、都沒資料兩種）');
+  ok(/source==='halves'/.test(rend)&&/shpOvHalvesNote\(/.test(rend),'灰字只列 halves 的店');
+  ok(/shpOvSrcTag\(it\.src\)/.test(rend)&&!/SHP_OV_HALF_TXT\[it\.src\]/.test(rend),'分析卡走 shpOvSrcTag');
+  ok(/shpOvHalfOnlyTxt\(/.test(rend),'黃色橫幅走 shpOvHalfOnlyTxt');
+  ok(/不跟上月比較、不下結論/.test(rend),'黃色橫幅仍寫不跟上月比較、不下結論');
+  ok(/舊報表沒有記錄銷量/.test(rend)&&/shpOvQtyMissing\(/.test(rend),'總銷量小字');
+  ok(!/style=/.test(rend.replace(/title="[^"]*"/g,'')),'畫面沒有 inline style'); }
 
 console.log('shopee-overview：'+n+' 項通過');
