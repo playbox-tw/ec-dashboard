@@ -1587,7 +1587,7 @@ function _editsMergeKeys(fullKey, localMap, items){
 //      ・ec_notes|{通路}_growth        （商品調整）
 //      ・ec_notes|{通路}|{月}|{半月}    （廣告調整）
 //    這兩種【都】要走 merge，所以判準可以化簡成前綴，不需要再分 /_growth$/。
-//  ⚠ 舊式的裸 key `ec_notes|{通路}`（doExport 的 getNotes(shop) 還在讀）不受影響：
+//  ⚠ 舊式的裸 key `ec_notes|{通路}`（doExport 已不讀，改讀期別 key；通路健檢 __healthProductSnapshot 的 getNotes(shop) 還在讀）不受影響：
 //    它從來沒有寫入端 → 不會進 ec_notes_dirty、不會進 _pendingSyncKeys → 不會變成 task。
 //  🔴 用 function 宣告不用 const 箭頭：本支被 _momoFullPushDeleteGuard / syncToCloud 呼叫，
 //    它們定義在本行【之後】數百行，靠函式宣告提升；改成 const 會進 TDZ 風險區（理由同
@@ -35867,10 +35867,17 @@ function doExport(shop){
   let sheetName=shop;
   if(partial){const tag='(篩選)';const base=String(shop).replace(/[\/\\?*\[\]:]/g,'');sheetName=base.slice(0,31-tag.length)+tag;}
   const wb=XLSX.utils.book_new();
-  const h=['商品ID','編號','商品名稱','廣告費','營收','毛利','淨利','淨利率%','廣告佔比%','可用庫存','目標ROI','直接投入產出','投入產出','實際-目標','點擊數','日預算','廣告分析','調整備註',
-    '上期營收','成長比','成長分析','成長調整','測試標籤','利潤%'];
-  const exportNotes=getNotes(shop);
+  const h=['商品ID','編號','商品名稱','廣告費','營收','毛利','淨利','淨利率%','廣告佔比%','可用庫存','目標ROI','直接投入產出','投入產出','實際-目標','點擊數','日預算','廣告分析','廣告調整',
+    '上期營收','成長比','成長分析','商品調整','測試標籤','利潤%'];
+  // 廣告調整／商品調整兩欄＝畫面格子同一份資料（renderTable＋buildNoteCell）：
+  //   廣告調整讀【這一期】的 ec_notes|{通路}|{月}|{半月}，舊制 r.note 排最前；商品調整用格子同一支 _inGrowthPeriod 只取當期。
+  //   🔴 商品調整不要改用 growthKwScope：那是搜尋用的範圍，看整月時會把上／下半月寫的也算進來，跟格子不一致。
+  //   格子大字只有最近一天，匯出列這一期全部；空白文字略過，不留多餘的「; 」。
+  const exportNotes=getNotes(shop+'|'+s.curMonth+'|'+s.curHalf);
   const exportGrowthNotes=getNotes(shop+'_growth');
+  const joinTexts=adjs=>adjs.map(a=>String(a.text==null?'':a.text).trim()).filter(Boolean).join('; ');
+  const adText=r=>joinTexts([...(r.note?[{text:r.note}]:[]),...growthKwAdjs(exportNotes[r.code])]);   // growthKwAdjs：兩種形狀（字串／{adjustments}）都轉成紀錄陣列
+  const growthText=r=>joinTexts(growthKwAdjs(exportGrowthNotes[r.code]).filter(a=>_inGrowthPeriod(a,s.curMonth,s.curHalf)));
   const d=src.map(r=>[
     !r.shopeeIds?.length?'未對應':r.shopeeIds.length===1?r.shopeeIds[0]:'多個',
     r.code,r.name,+r.adsFee.toFixed(0),+r.rev.toFixed(0),+r.gross.toFixed(0),+r.pureProfit.toFixed(0),
@@ -35884,11 +35891,11 @@ function doExport(shop){
     //   要精確計數請改用萬用字元（COUNTIF(範圍,"*低效廣告*")）或先用分欄把頓號拆開。
     //   ⚠ analysisLabel 由 _anaDerive 保證是字串；`||''` 是給舊快照那種還沒經過
     //     loadIntoUI、欄位是 undefined 的列兜底，確保這一格永遠是字串不是 undefined。
-    r.analysisLabel||'', exportNotes[r.code]||'',
+    r.analysisLabel||'', adText(r),
     r.prevRev!==null?+r.prevRev.toFixed(0):'-',
     r.growthRate!==null?+((r.growthRate*100).toFixed(2)):'-',
     r.growthAnalysis?.label||'',
-    exportGrowthNotes[r.code]?.adjustments?.map(a=>a.text).join('; ')||'',
+    growthText(r),
     getProdTagsFor(shop,r.code).map(o=>o.date?`${o.tag}(${o.date})`:o.tag).join('、'),
     !(r.rev>0)?'-':+(r.profitPct*100).toFixed(2)
   ]);
