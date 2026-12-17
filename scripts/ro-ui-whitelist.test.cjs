@@ -27,6 +27,7 @@ const ADDED = ['pchomeOpenSyncPreview', 'pchomeConfirmSync', 'syncAffRptToCloud'
   'pchomeOptlogPageCellEdit', 'pchomeOptlogPageCellSave',   // 2026-11-20：PChome 合併商品頁外層「優化紀錄」（替整頁新增一筆）
   'cupZeroOptlogCellEdit', 'cupZeroOptlogCellSave', 'cupZeroOptlogDelete',   // 2026-11-26：酷澎零動銷彈窗「優化紀錄」欄（新增一筆、刪除）
   'cupPgaSave', 'cupPgaSaveConfirm',
+  'openAdjImport', 'confirmAdjImport',   // 2026-12-17：蝦皮「匯入調整建議」開窗與確認匯入
   'cupBuyConfirmSave', 'cupBuyMapSave'];   // 2026-12-03：酷澎買斷存帳單、存 SKU 對照   // 2026-11-27：酷澎整頁各規格視窗「儲存變更」與確認（寫共用成本表＋1 筆優化紀錄）
 ADDED.forEach(n => {
   ok(RE.test(n + "('a','b')"), n + '：onclick 會被擋');
@@ -54,6 +55,7 @@ const ALLOW = ["cupPCInput('cost',this.value)", 'cupPCReset()', 'cupPCToOptlog()
   "event.stopPropagation();cupOpenPageAnalysis('麻吉','123')", "cupPgaTab('pricing')", "cupPgaInput('cost',0,this.value)", "cupPgaInput('price',0,this.value)",   // 2026-11-27：酷澎整頁視窗的開窗、切分頁、試算、勾選、批次、還原、跳單規格是檢視
   "cupPgaSel(0,this.checked)", 'cupPgaSelAll(this.checked)', 'cupPgaBulkApply()', 'cupPgaReset()', "cupPgaOpenSpec('麻吉','E1')",
   "cupBuySetSub('upload')", "cupBuySelectMonth(this.value)", 'cupBuyOnFile(event)', 'cupBuyOnDate(this.value)', 'cupBuyOnMonth(this.value)', 'cupBuyOnOverwrite(this.checked)', "cupBuyMapEdit('522244896536552')", "cupBuyMapCancel('522244896536552')", 'cupBuyExportExcel()',   // 2026-12-03：酷澎買斷的切換、選檔、預覽、編輯框開關、匯出不寫入
+  'closeAdjImport()', 'adjImpFreeSpace()', 'onAdjImportFile(event)',
   "splitSearch(this)", "splitAddRow()", "splitRemoveRow(0)", "momoOpenColPicker('甲配',this)", "toggleHiddenCol('好麻吉','rev')"];
 ALLOW.forEach(h => ok(!RE.test(h), '不擋：' + h));
 
