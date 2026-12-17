@@ -70,6 +70,10 @@ window.__ensurePurchase = function () {
     .catch(function (e) { window.__purchaseLoaded = null; console.error('[叫貨] 動態載入失敗（可重試）', e); throw e; });
   return window.__purchaseLoaded;
 };
+// 書籤轉接視窗：叫貨書籤在 1688／倉儲後台按下時會開「儀表板網址?po-relay=1」的小視窗，用它的登入處理 /api（js/purchase.js poRelayStart）
+if (/[?&]po-relay=1\b/.test(location.search)) {
+  window.__ensurePurchase().then(function (m) { m.poRelayStart(); }).catch(function () {});
+}
 
 const Store = {
   KEYS: {

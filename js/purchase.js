@@ -19,7 +19,7 @@
  *   單一文件 ≤ 1 MiB（這裡每份上限抓 PO_DOC_MAX＝700 KB，用 UTF-8 位元組量）；陣列不能直接裝陣列（orders1688 改存字串）；
  *   欄位名不能是空字串、不能是 __xx__（poKeyOk 擋）。
  */
-const App = window.App;
+const AppRef = () => window.App || {};   // 不在載入當下抓：轉接視窗可能在 App 建好之前就載入這支
 
 export const PO_SHARDS = 16;
 export const PO_DOC_MAX = 700 * 1024;
@@ -264,9 +264,9 @@ export async function poReadKv(key, mode) {
 /* ---------- 匯入舊系統資料（只限管理員；Console：__poImportOld(files) 先預覽，{commit:true} 才寫） ---------- */
 // files 同 poBuildFromOld；commit 後逐份讀回比對位元組數。
 export async function poImportOld(files, { commit = false } = {}) {
-  const u = App.currentUser;
+  const u = AppRef().currentUser;
   if (!u || u.role !== 'admin') throw new Error('只有管理員可以匯入');
-  if (App.isReadOnly && App.isReadOnly()) throw new Error('唯讀帳號不能匯入');
+  if (AppRef().isReadOnly && AppRef().isReadOnly()) throw new Error('唯讀帳號不能匯入');
   const plan = poBuildFromOld(files, { at: new Date().toISOString() });
   if (!commit) return { preview: true, report: plan.report, problems: plan.problems };
   if (plan.problems.length) throw new Error('有問題，沒有寫入：\n' + plan.problems.join('\n'));
@@ -297,9 +297,9 @@ const fail = (msg, status) => { throw new PoErr(msg, status); };
 
 // ---- 登入者 → 舊系統權限（舊 Get-NeedPerm / Has-Perm） ----
 function poMe() {
-  const u = App.currentUser;
+  const u = AppRef().currentUser;
   if (!u) return null;
-  const ro = !!(App.isReadOnly && App.isReadOnly());
+  const ro = !!(AppRef().isReadOnly && AppRef().isReadOnly());
   const perms = u.role === 'admin' ? ['admin'] : ro ? [] : ['order', 'master', 'log', 'send'];
   return { user: u.username || '', name: u.name || u.username || '', perms, local: false, ro };
 }
@@ -1141,12 +1141,12 @@ route('GET', /^\/api\/marks\/pending$/, async () => {
     const days = ol.filter(r => String(r.bo) === boMax).map(r => String(r.at).slice(0, 10)).sort(); const day = days[days.length - 1] || '';
     ol = ol.filter(r => String(r.bo) === boMax || (day && String(r.at).startsWith(day) && /^\d+$/.test(String(r.bo))));
   }
-  const sw = await kvGet('seller_ww', {});
+  const sw = await kvGet('seller_ww', {}); const mi = await markIndex();
   const gm = new Map(); for (const r of ol) { const k = String(r.order1688); if (!gm.has(k)) gm.set(k, []); gm.get(k).push(r); }
   const list = [...gm].map(([order, g]) => {
     let ww = '', co = ''; for (const r of g) if (r.ww) { ww = r.ww; co = r.co; break; }
     if (!ww) for (const r of g) { const x = sw[String(r.offer)]; if (x) { ww = x.ww; co = x.co; break; } }
-    return { order, ww, co, bo: String(g[0].bo), at: String(g[0].at), items: g.map(r => `${r.bc} ${r.name}`), png: false };   // 麥頭圖在本機下載資料夾，網頁看不到（P5 本機小幫手）
+    return { order, ww, co, bo: String(g[0].bo), at: String(g[0].at), items: g.map(r => `${r.bc} ${r.name}`), png: has(mi, order) };   // 麥頭圖：倉儲後台書籤下載時存上雲端的那份
   });
   const ats = ol.map(r => String(r.at)).sort();
   const bInfo = ol.length ? { bo: [...new Set(ol.map(r => String(r.bo)))].sort().join('、#'), from: ats[0], to: ats[ats.length - 1] } : null;
@@ -1156,12 +1156,92 @@ route('POST', /^\/api\/marks\/done$/, async (q) => {
   const os = new Set((q.json.orders || []).map(String)); const now = nowStr(); const by = {}; let n = 0;
   for (const r of await orderLog()) if (os.has(String(r.order1688))) { (by[r._doc] = by[r._doc] || []).push([['rows', r.id, 'mk'], now]); n++; }
   await olWrite(by);
+  // 傳完的麥頭圖清掉（文件留著、內容清空），索引拿掉
+  const mi = await markIndex(); for (const o of os) if (has(mi, o)) { try { await kvPut('mark_' + o, { name: '', at: now, b64: '' }); await kvField('marks_index', o, undefined); } catch (e) { } }
   try { const lg = await kvGet('marks_sent_log', []); lg.push([now, [...os].join(','), String(q.json.note == null ? '' : q.json.note), q.me.user].join('\t')); await kvPut('marks_sent_log', lg.slice(-500)); } catch (e) { }
   return J({ ok: true, marked: n });
 });
 
+/* ---------- 麥頭圖（倉儲後台書籤下載時順便存一份上雲端，💬 傳麥頭書籤從雲端拿） ----------
+ *   po_misc/mark_{訂單號}＝{ name, at, b64 }；索引 po_misc/marks_index＝{ 訂單號: 存的時間 }。傳完（marks/done）把圖清成空的、索引拿掉。
+ */
+async function markIndex() { return await kvGet('marks_index', {}); }
+route('POST', /^\/api\/marks\/png\/(\d{10,})$/, async (q, m) => {
+  const buf = await bodyBuf(q.body); if (buf.byteLength < 100) fail('麥頭圖是空的');
+  if (buf.byteLength > 450 * 1024) fail('麥頭圖太大（超過 450 KB）');
+  await kvPut('mark_' + m[1], { name: m[1] + '.png', at: nowStr(), b64: b64(buf) });
+  await kvField('marks_index', m[1], nowStr());
+  return J({ ok: true });
+});
+route('GET', /^\/api\/marks\/png\/(\d{10,})$/, async (q, m) => {
+  const f = await kvGet('mark_' + m[1], null); if (!f || !f.b64) fail('雲端找不到這張麥頭（倉儲後台書籤下載麥頭時會存一份上來）', 404);
+  const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return { status: 200, type: 'image/png', body: u.buffer };
+});
+
+/* ---------- 🔍 檢查 1688 書籤回報（舊 /api/check/result，server.ps1:880） ---------- */
+route('POST', /^\/api\/check\/result$/, async (q) => {
+  const req = q.json; const o = String(req.offer == null ? '' : req.offer); if (!/^\d{6,}$/.test(o)) fail('缺少 offer');
+  const now = nowStr(); req.at = now;
+  await kvField('offercheck', o, req);   // 一個商品一格，不整份重寫
+  const names = req.skus && typeof req.skus === 'object' ? Object.keys(req.skus) : [];
+  let nw = [];
+  if (names.length && !req.err) {
+    const kn = await kvGet('offer_skus_known', {}); const nm = x => String(x).replace(/\s+/g, '');
+    if (has(kn, o)) {
+      const old = new Set([].concat(kn[o] || []).map(nm));
+      nw = names.filter(x => !old.has(nm(x)));
+      if (nw.length) {
+        const nl = await kvGet('offer_newspecs', []);
+        const d = new Date(); const stamp = ymd(d) + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+        nl.push({ id: `${o}-${stamp}`, offer: o, at: now, names: nw, bcs: [].concat(req.bcs || []), ack: false });
+        await kvPut('offer_newspecs', nl);
+        await kvField('offer_skus_known', o, [].concat(kn[o] || []).concat(nw));
+      }
+    } else await kvField('offer_skus_known', o, names);
+  }
+  return J({ ok: true, newSpecs: nw.length });
+});
+
+/* ---------- 書籤轉接視窗（?po-relay=1） ----------
+ * 書籤跑在 1688、倉儲後台的頁面上，讀不到儀表板的登入，也不能直接叫這裡的程式。
+ * 所以書籤先 window.open 一個小的儀表板視窗（登入跟主視窗共用），用 postMessage 把 /api 要求送過來，這裡照叫貨頁同一支 poApi 處理再回傳。
+ * 只收下面這幾個網站送來的訊息；回覆只送回原來那個視窗（e.source、e.origin）。
+ */
+export const PO_BMV = { ord: 3, bo: 8, us: 2, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 purchase/app.html 的 BMV 一樣（書籤內容改了兩邊一起 +1）
+const RELAY_ORIGINS = [/^https:\/\/([a-z0-9-]+\.)*1688\.com$/, /^https:\/\/playbox-admin-playbox-a-s-projects\.vercel\.app$/, /^https:\/\/ec\.mallbic\.com$/];
+const relayOriginOk = o => RELAY_ORIGINS.some(re => re.test(o)) || (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
+let relayOn = false;
+export function poRelayStart() {
+  if (relayOn) return; relayOn = true;
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0f172a;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font:15px sans-serif;text-align:center;padding:16px';
+  let n = 0, lastPath = '';
+  const draw = () => {
+    const me = poMe();
+    if (!me) { box.remove(); return; }   // 還沒登入：把登入畫面露出來
+    box.innerHTML = `<div style="font-size:28px">🔗</div><b>叫貨系統連線視窗</b><div>書籤正在用這個視窗跟叫貨系統連線（${esc(me.name)}）</div>`
+      + `<div style="color:#fbbf24">書籤跑完之前請不要關掉</div><div style="color:#94a3b8;font-size:12px">已處理 ${n} 個要求${lastPath ? '：' + esc(lastPath) : ''}</div>`;
+    if (!box.isConnected) document.body.appendChild(box);
+  };
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  setInterval(draw, 1500); draw();
+  window.addEventListener('message', async (e) => {
+    const d = e.data; if (!d || d.poRelay !== 1 || !e.source) return;
+    if (!relayOriginOk(e.origin)) { console.warn('[叫貨轉接] 不接受這個網站的要求：' + e.origin); return; }
+    const reply = msg => { try { e.source.postMessage(Object.assign({ poRelay: 1 }, msg), e.origin); } catch (x) { } };
+    if (d.op === 'ping') { const me = poMe(); reply({ op: 'pong', state: me ? 'ready' : 'login', user: me ? me.name : '' }); return; }
+    if (d.op !== 'api') return;
+    n++; lastPath = String(d.method || 'GET') + ' ' + String(d.path || ''); draw();
+    let r;
+    try { r = await poApi({ method: d.method, path: String(d.path || ''), query: String(d.query || ''), headers: d.headers || {}, body: d.body }); }
+    catch (x) { r = J({ error: x.message || String(x) }, 500); }
+    reply({ op: 'res', id: d.id, status: r.status, type: r.type, body: r.body });
+  });
+}
+
 // 其他頁先給空資料（P5 才搬），畫面不會壞
-route('GET', /^\/api\/bmver$/, async () => J({}));
+route('GET', /^\/api\/bmver$/, async () => J(PO_BMV));
 route('GET', /^\/api\/newpick$/, async () => { const np = await kvGet('newpicks', {}); return J({ settings: np.settings || {}, items: np.items || [], have: [] }); });
 route('GET', /^\/api\/zhixia\/status$/, async () => J({ keySet: false, used: 0, limit: 1000, month: '', last: '', toolsAt: '', tools: [] }));
 route('GET', /^\/api\/zhixia\/(daily|shops|stockmkt)$/, async () => J({ ok: true, status: null, reco: null, data: { shops: [], kw: {}, data: {} } }));

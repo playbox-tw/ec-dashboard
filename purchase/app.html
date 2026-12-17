@@ -1411,14 +1411,26 @@ document.getElementById('mCsv').onclick = () => {
 // ================= 叫貨紀錄 =================
 // 書籤：在 1688「已買到的貨品」頁按一次 → 自動翻完最近 3 天的所有頁（第 1 遍往後翻到 3 天前；第 2 遍往回翻，補同一秒建立、換頁時被漏掉的訂單）＋讀訂單狀態 → 傳給本機叫貨系統自動配對訂單號（交易关闭的不算）
 // 書籤版本：書籤內容改了就把對應數字 +1；舊書籤按下去會提醒「請重新拖書籤」
-const BMV = { ord: 2, bo: 7, us: 2, up: 2, mk: 3, ck: 1 };
-const bmvCheck = (k, label) => `try{const ac=new AbortController();setTimeout(()=>ac.abort(),4000);const j=await (await fetch('http://localhost:8080/api/bmver?t='+Date.now(),{cache:'no-store',signal:ac.signal})).json();if(j.${k}&&j.${k}!==${BMV[k]}){alert('「${label}」這個書籤是舊版，請到叫貨系統把「${label}」按鈕重新拖到書籤列（舊的那個可以刪掉）。');return}}catch(e){}`;
+const BMV = { ord: 3, bo: 8, us: 2, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 js/purchase.js 的 PO_BMV 一樣
+// 2026-12 搬進儀表板：書籤不再連本機 localhost:8080。書籤一按就開一個「儀表板?po-relay=1」的小視窗（共用儀表板登入），
+//   /api 要求都用 postMessage 送給它處理（js/purchase.js poRelayStart）。LF(路徑, {method, headers, body}) 用法跟 fetch 一樣，回傳有 ok／status／json()／text()／blob()。
+//   要放在網站檢查之後、第一個 await 之前（開視窗要在按書籤當下，不然會被瀏覽器擋）。
+const RELAY_URL = new URL('../?po-relay=1', location.href).href;
+const RELAY = `let __w=window.__poRelayW;if(!__w||__w.closed){__w=window.open(${JSON.stringify(RELAY_URL)},'poRelay','width=480,height=340');window.__poRelayW=__w}
+if(!__w){alert('瀏覽器擋住了叫貨系統的連線小視窗。\\n請按網址列右邊的圖示，允許這個網站開「彈出式視窗」，再按一次書籤。');return}
+const LF=(()=>{const w=__w,O=${JSON.stringify(new URL(RELAY_URL).origin)};let n=0,rd=null;
+const ask=(m,ms)=>new Promise(r=>{const h=e=>{if(e.source===w&&e.data&&e.data.poRelay===1&&(m.op==='ping'?e.data.op==='pong':e.data.id===m.id)){clearTimeout(t);removeEventListener('message',h);r(e.data)}};const t=setTimeout(()=>{removeEventListener('message',h);r(null)},ms);addEventListener('message',h);try{w.postMessage(Object.assign({poRelay:1},m),O)}catch(x){}});
+const con=async()=>{let s=null;for(let k=0;k<60;k++){if(w.closed)throw new Error('叫貨系統連線小視窗被關掉了，請再按一次書籤');s=await ask({op:'ping'},800);if(s&&s.state==='ready')return;if(s&&s.state==='login'&&k>=20)break;await new Promise(r=>setTimeout(r,300))}throw new Error(s&&s.state==='login'?'請在跳出的儀表板小視窗登入，登入後再按一次書籤':'叫貨系統連線小視窗沒有回應（網路慢或被關掉了），請再按一次書籤')};
+return async(p,o)=>{o=o||{};if(!rd)rd=con().catch(e=>{rd=null;throw e});await rd;const q=p.indexOf('?'),id='r'+(++n)+'_'+Date.now(),hd={};for(const k in (o.headers||{}))hd[k.toLowerCase()]=o.headers[k];
+const d=await ask({op:'api',id,method:String(o.method||'GET').toUpperCase(),path:q<0?p:p.slice(0,q),query:q<0?'':p.slice(q),headers:hd,body:o.body==null?null:o.body},180000);if(!d)throw new Error('叫貨系統沒有回應（逾時）');
+const b=d.body;return{ok:d.status<400,status:d.status,json:async()=>typeof b==='string'?JSON.parse(b):{},text:async()=>typeof b==='string'?b:'',blob:async()=>new Blob([b],{type:d.type})}}})();`;
+const bmvCheck = (k, label) => `try{const j=await (await LF('/api/bmver')).json();if(j.${k}&&j.${k}!==${BMV[k]}){alert('「${label}」這個書籤是舊版，請到叫貨系統把「${label}」按鈕重新拖到書籤列（舊的那個可以刪掉）。');return}}catch(e){}`;
 const BOOKMARKLET = `(async()=>{
-${bmvCheck('ord', '📥 傳 1688 訂單')}
 const all=(r,o=[])=>{for(const e of r.querySelectorAll('*')){o.push(e);if(e.shadowRoot)all(e.shadowRoot,o)}return o};
 const txt=n=>{let s='';for(const c of (n.shadowRoot?[...n.shadowRoot.childNodes,...n.childNodes]:n.childNodes)){if(c.nodeType===3)s+=c.textContent;else if(c.nodeType===1){const t=c.tagName;if(t==='SCRIPT'||t==='STYLE')continue;s+=txt(c);if(/^(DIV|P|LI|TR|BR|SECTION|SPAN)$/.test(t))s+='\\n'}}return s};
 const sl=m=>new Promise(r=>setTimeout(r,m));
 if(!/trade-order-list/.test(location.href)){if(confirm('這一頁讀不到訂單（訂單清單包在框框裡）。\\n\\n按「確定」會直接打開 1688 訂單清單，頁面出來後再按一次這個書籤。'))location.href='https://air.1688.com/app/ctf-page/trade-order-list/buyer-order-list.html?page=1&pageSize=100';return}
+${RELAY}${bmvCheck('ord', '📥 傳 1688 訂單')}
 const box=document.createElement('div');box.style.cssText='position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#111827;color:#fff;padding:12px 14px;border-radius:10px;font:14px sans-serif;max-width:340px';document.body.appendChild(box);const say=t=>box.textContent=t;
 const OI=()=>all(document).filter(e=>e.tagName==='ORDER-ITEM');const first=()=>{const o=OI()[0];return o?o.getAttribute('data-tracker-args'):''};
 for(let k=0;k<40&&!OI().length;k++)await sl(500);await sl(1000);
@@ -1434,11 +1446,11 @@ for(let p=0;p<30;p++){const old=take(await rd());pg++;say('讀第 '+pg+' 頁…�
 for(let p=0;p<30;p++){const b=btn('ui-page-prev');if(!b||!await go(b))break;await sl(1200);take(await rd());say('再核對一遍…已讀 '+new Set([...M.keys()].map(k=>k.split('|')[0])).size+' 張訂單')}
 const out=[...M.values()];box.remove();
 if(!out.length){alert('這一頁沒有讀到訂單，等頁面載入完再按一次');return}
-try{const ac=new AbortController();setTimeout(()=>ac.abort(),30000);const r=await fetch('http://localhost:8080/api/orderlog/match',{method:'POST',headers:{'Content-Type':'text/plain'},body:out.join('\\n'),signal:ac.signal});const j=await r.json();if(j.error)throw new Error(j.error);
-const ms=j.missing||[];alert('讀了 '+pg+' 頁、'+new Set(out.map(l=>l.split('\\t')[0])).size+' 張訂單（'+j.lines+' 筆明細）\\n自動填入 '+j.matched+' 項訂單號'+(j.closed?'\\n交易关闭的訂單：'+j.closed+' 張（不算下到單'+(j.unmatchedClosed?'，已拿掉 '+j.unmatchedClosed+' 項之前配到的訂單號':'')+'）':'')+(ms.length?'\\n\\n這段時間還沒配到訂單號：'+ms.length+' 項\\n'+ms.slice(0,15).join('\\n')+(ms.length>15?'\\n…還有 '+(ms.length-15)+' 項':''):'\\n\\n✅ 這段時間的叫貨都配到訂單號了')+'\\n\\n回叫貨系統就會看到訂單號');return}catch(e){}
+try{const r=await LF('/api/orderlog/match',{method:'POST',headers:{'X-File-Name':encodeURIComponent('1688書籤.tsv')},body:out.join('\\n')});const j=await r.json();if(j.error)throw new Error(j.error);
+const ms=j.missing||[];alert('讀了 '+pg+' 頁、'+new Set(out.map(l=>l.split('\\t')[0])).size+' 張訂單（'+j.lines+' 筆明細）\\n自動填入 '+j.matched+' 項訂單號'+(j.closed?'\\n交易关闭的訂單：'+j.closed+' 張（不算下到單'+(j.unmatchedClosed?'，已拿掉 '+j.unmatchedClosed+' 項之前配到的訂單號':'')+'）':'')+(ms.length?'\\n\\n這段時間還沒配到訂單號：'+ms.length+' 項\\n'+ms.slice(0,15).join('\\n')+(ms.length>15?'\\n…還有 '+(ms.length-15)+' 項':''):'\\n\\n✅ 這段時間的叫貨都配到訂單號了')+'\\n\\n回叫貨系統就會看到訂單號');return}catch(e){window.__ycErr=e.message}
 const t='#1688訂單\\n'+out.join('\\n');let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
 if(!ok){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();ok=document.execCommand('copy');a.remove()}
-alert(ok?'沒辦法直接傳到叫貨系統（系統沒開，或 Chrome 擋住），已改成複製 '+out.length+' 筆訂單明細\\n\\n請到叫貨系統「叫貨」頁按 Ctrl+V，訂單號就會自動填入':'傳送和複製都失敗，請確認叫貨系統有開著，再按一次')
+alert(ok?'沒辦法直接傳到叫貨系統（'+(window.__ycErr||'')+'），已改成複製 '+out.length+' 筆訂單明細\\n\\n請到叫貨系統「叫貨」頁按 Ctrl+V，訂單號就會自動填入':'傳送和複製都失敗，請確認叫貨系統有開著，再按一次')
 })().catch(e=>alert('失敗：'+e.message))`;
 // 書籤：全部放在「🔖 書籤工具」視窗
 (function () {
@@ -1458,12 +1470,12 @@ alert(ok?'沒辦法直接傳到叫貨系統（系統沒開，或 Chrome 擋住�
 })();
 // 「傳到倉儲後台」書籤：在倉儲後台頁面按 → 讀叫貨系統裡已有 1688 訂單號的叫貨 → 在後台建立叫貨單（含訂單編號、倉庫、連結）並確認 → 點貨掃麥頭 QR 就找得到
 const BOOKMARKLET_BO = `(async()=>{
-${bmvCheck('bo', '📤 傳到倉儲後台')}
-const BO='playbox-admin-playbox-a-s-projects.vercel.app',L='http://localhost:8080';
+const BO='playbox-admin-playbox-a-s-projects.vercel.app';
 if(window.__ycBoRun){alert('上一次按的還在傳，請等右下角跑完（不要重複按、不要離開這頁）');return}
 if(location.host!==BO){if(confirm('請在倉儲後台頁面按這個書籤。\\n\\n按「確定」打開倉儲後台。'))location.href='https://'+BO+'/dashboard/logistics';return}
-let p;try{p=await (await fetch(L+'/api/backoffice/pending')).json()}catch(e){alert('連不到叫貨系統，請確認叫貨系統有開著（Chrome 若問要不要允許存取本機，請按允許）');return}
-let sy='';try{const m=await (await fetch('/api/logistics/master')).json();const ps=(m.products||[]).map(x=>({barcode:x.barcode,name:x.name,style:x.style,size:x.size,orderUrl:x.orderUrl,spec1688:x.spec1688,warehouse:x.warehouse,location:x.location}));const r=await (await fetch(L+'/api/backoffice/master',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({products:ps})})).json();sy=r.msg||r.error||''}catch(e){sy='後台母表同步失敗：'+e.message}
+${RELAY}${bmvCheck('bo', '📤 傳到倉儲後台')}
+let p;try{p=await (await LF('/api/backoffice/pending')).json();if(p.error)throw new Error(p.error)}catch(e){alert('連不到叫貨系統：'+e.message);return}
+let sy='';try{const m=await (await fetch('/api/logistics/master')).json();const ps=(m.products||[]).map(x=>({barcode:x.barcode,name:x.name,style:x.style,size:x.size,orderUrl:x.orderUrl,spec1688:x.spec1688,warehouse:x.warehouse,location:x.location}));const r=await (await LF('/api/backoffice/master',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({products:ps})})).json();sy=r.msg||r.error||''}catch(e){sy='後台母表同步失敗：'+e.message}
 const bs=(p.batches||[]).filter(b=>b.items.length);if(!bs.length){alert('沒有要傳的叫貨。\\n\\n（要先在 1688 按「📥 傳 1688 訂單」抓到訂單號，才會出現在這裡）'+(sy?'\\n\\n🔄 '+sy:''));return}
 if(!confirm('要在倉儲後台建立 '+bs.length+' 張叫貨單嗎？\\n\\n'+bs.map(b=>'• '+b.at+'：'+b.items.length+' 項、'+new Set(b.items.map(i=>i.order)).size+' 張 1688 訂單').join('\\n')+'\\n\\n傳上去後不會自動確認，之後還可以再加東西。都加好了，請到這張單自己按「確認叫貨」。'))return;
 const J=(u,m,b)=>fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)}).then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||('伺服器錯誤 '+r.status));return j});
@@ -1471,14 +1483,16 @@ window.__ycBoRun=1;const box=document.createElement('div');box.style.cssText='po
 let draft=null;try{const os=((await J('/api/logistics/orders','GET')).orders||[]).filter(o=>o.status==='draft'&&Date.now()-new Date(o.createdAt).getTime()<7*864e5).sort((a,b)=>b.id-a.id);if(os[0]){const d=await J('/api/logistics/orders/'+os[0].id,'GET');const it=(d.order||d).items||[];if(confirm('倉儲後台有一張還沒確認的叫貨單 #'+os[0].id+'（'+(os[0].notes||'')+'，已有 '+it.length+' 項）。\\n\\n按「確定」＝加到這張（已經在裡面的會跳過，不會重複）\\n按「取消」＝另外建一張新單\\n\\n（上次傳到一半被中斷的話，請按「確定」）'))draft={id:os[0].id,items:it}}}catch(e){}
 let app=null;/* 倉儲後台已確認的單不能加品項（修改模式只能改數量），所以不提供「加到今天已建立的單」 */
 const done=[];
+const hook=w=>{const P=[];try{const A=w.HTMLAnchorElement.prototype,oc=A.click,od=w.EventTarget.prototype.dispatchEvent;const grab=a=>{try{const m=String(a.download||'').match(/^(\\d{10,})( \\(\\d+\\))?\\.png$/i);if(m&&/^(blob|data):/.test(a.href))P.push(fetch(a.href).then(r=>r.blob()).then(b=>LF('/api/marks/png/'+m[1],{method:'POST',body:b})).then(r=>r.ok?1:0).catch(()=>0))}catch(e){}};A.click=function(){grab(this);return oc.apply(this,arguments)};w.EventTarget.prototype.dispatchEvent=function(ev){if(ev&&ev.type==='click'&&this instanceof w.HTMLAnchorElement)grab(this);return od.apply(this,arguments)}}catch(e){}return P};
+const upN=async P=>{const r=await Promise.all(P);const k=r.reduce((a,x)=>a+x,0);return r.length?'（存上雲端 '+k+'/'+r.length+' 張）':'（⚠️ 沒抓到麥頭圖，💬 傳麥頭書籤會找不到）'};
 const mk=async oid=>{const f=document.createElement('iframe');f.style.cssText='position:fixed;left:-9999px;top:0;width:1200px;height:900px';f.src='/dashboard/logistics/'+oid;document.body.appendChild(f);
  try{let b=null;for(let k=0;k<60&&!b;k++){await new Promise(r=>setTimeout(r,500));try{b=[...f.contentDocument.querySelectorAll('button')].find(e=>e.textContent.includes('一鍵下載全部'))}catch(e){}}
- if(!b)throw new Error('找不到「一鍵下載全部」');const n=parseInt((b.textContent.match(/(\\d+)/)||[0,1])[1])||1;b.click();await new Promise(r=>setTimeout(r,2500+n*1500));return '，麥頭 '+n+' 張已下載'}finally{f.remove()}};
+ if(!b)throw new Error('找不到「一鍵下載全部」');const n=parseInt((b.textContent.match(/(\\d+)/)||[0,1])[1])||1;const P=hook(f.contentWindow);b.click();await new Promise(r=>setTimeout(r,2500+n*1500));return '，麥頭 '+n+' 張已下載'+(await upN(P))}finally{f.remove()}};
 const mk1=async(oid,nos)=>{const f=document.createElement('iframe');f.style.cssText='position:fixed;left:-9999px;top:0;width:1200px;height:900px';f.src='/dashboard/logistics/'+oid;document.body.appendChild(f);
  try{let s=null;for(let k=0;k<60&&!s;k++){await new Promise(r=>setTimeout(r,500));try{s=[...f.contentDocument.querySelectorAll('summary,button')].find(e=>e.textContent.includes('麥頭下載（圖片檔'))}catch(e){}}
- if(!s)throw new Error('找不到麥頭下載區');s.click();await new Promise(r=>setTimeout(r,1500));let n=0;
+ if(!s)throw new Error('找不到麥頭下載區');const P=hook(f.contentWindow);s.click();await new Promise(r=>setTimeout(r,1500));let n=0;
  for(const no of nos){const b=[...f.contentDocument.querySelectorAll('button')].find(e=>e.textContent.includes('訂單 '+no));if(b){b.click();n++;await new Promise(r=>setTimeout(r,2500))}}
- if(!n)throw new Error('找不到這次的訂單');return '，麥頭 '+n+' 張已下載'}finally{f.remove()}};
+ if(!n)throw new Error('找不到這次的訂單');return '，麥頭 '+n+' 張已下載'+(await upN(P))}finally{f.remove()}};
 try{for(const b of bs){
  let oid,have=[],isApp=false;if(draft){oid=draft.id;have=draft.items.slice();draft=null;isApp=true}else if(app){oid=app.id;have=app.items.slice();app=null;isApp=true}else{const o=await J('/api/logistics/orders','POST',{items:[],manual:true});oid=o.orderId}const ups=[],ok=[],bad=[];let k=0;
  for(const it of b.items){k++;say('傳到倉儲後台 #'+oid+'：第 '+k+'/'+b.items.length+' 項');const hi=have.findIndex(x=>x.barcode===it.bc&&String(x.orderNumber||'')===String(it.order||''));if(hi>=0){const x=have.splice(hi,1)[0];ups.push({itemId:x.id,finalQty:it.pcs||1,orderNumber:it.order,warehouse:it.wh||null,orderUrl:it.url||null,spec1688:it.spec||null});ok.push(it.id);continue}
@@ -1487,11 +1501,11 @@ try{for(const b of bs){
  if(ups.length)await J('/api/logistics/orders/'+oid,'PATCH',{updates:ups});
  await J('/api/logistics/orders/'+oid,'PATCH',{notes:b.note||('叫貨系統 '+b.at)});
  const cf='（還沒確認）';/* 使用者 12/01：不自動確認，留著可以再加東西，由使用者自己按「確認叫貨」 */
- await fetch(L+'/api/backoffice/done',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({orderId:oid,ids:ok})});
+ {const r=await LF('/api/backoffice/done',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({orderId:oid,ids:ok})});if(!r.ok)bad.push('⚠️ 叫貨系統沒記到「已傳」：'+((await r.json()).error||r.status)+'（下次按會再傳一次，請先到叫貨紀錄確認）')}
  let dl='';try{dl=isApp?await mk1(oid,[...new Set(b.items.filter(i=>ok.includes(i.id)).map(i=>String(i.order)))]):await mk(oid)}catch(e){dl='（麥頭沒下載到：'+e.message+'，請到這張單按「一鍵下載全部」）'}
  say('叫貨單 #'+oid+'：下載麥頭中');done.push('叫貨單 #'+oid+'：'+ok.length+' 項'+cf+dl+(bad.length?'\\n  沒加進去：'+bad.join('、'):''));
 }}finally{fin()}
-alert('已傳好：\\n'+done.join('\\n')+'\\n\\n⚠️ 叫貨單還沒確認，還可以再加東西。都加好了，請到這張單自己按「確認叫貨」。'+(sy?'\\n\\n🔄 '+sy:'')+'\\n\\n麥頭已下載到「下載」資料夾，到 1688 旺旺頁按「💬 傳麥頭給廠商」就會傳給賣家');location.href='/dashboard/logistics';
+alert('已傳好：\\n'+done.join('\\n')+'\\n\\n⚠️ 叫貨單還沒確認，還可以再加東西。都加好了，請到這張單自己按「確認叫貨」。'+(sy?'\\n\\n🔄 '+sy:'')+'\\n\\n麥頭已下載到「下載」資料夾、也存了一份上雲端，到 1688 旺旺頁按「💬 傳麥頭給廠商」就會傳給賣家');location.href='/dashboard/logistics';
 })().catch(e=>alert('失敗：'+e.message))`;
 document.getElementById('bmkBo').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_BO.replace(/\n/g, ''));
 // 「uSale 自動匯出」書籤：在 uSale（莫筆克）後台按一次 → 分頁開著時每 2 小時（8～21 點）按「匯出商品資料」，檔案下載後叫貨系統自動匯入
@@ -1519,10 +1533,10 @@ window.__ycAuto=1;t=setInterval(()=>{if(next&&now()>=next)run()},30000);run();
 })().catch(e=>alert('失敗：'+e.message))`;
 // 1688 頁上的「📤 上傳下單檔」：把叫貨系統最新的下單檔（第幾份）放進 1688 的上傳框。只放檔案，不會按下單或付款
 const BOOKMARKLET_UP = `(async()=>{
-${bmvCheck('up', '📤 上傳下單檔')}
 if(!/(^|\\.)1688\\.com$/.test(location.hostname)){alert('請在 1688 的批量下單（上傳 Excel）頁面按這個書籤');return}
-const B='http://localhost:8080';const get=async(u,o)=>{const c=new AbortController();const tm=setTimeout(()=>c.abort(),15000);try{return await fetch(B+u,Object.assign({signal:c.signal},o||{}))}finally{clearTimeout(tm)}};
-let j;try{j=await (await get('/api/orderfiles')).json()}catch(e){alert('連不到叫貨系統（請確認叫貨系統有開著；Chrome 如果問要不要允許存取本機網路，請按允許，再按一次書籤）');return}
+${RELAY}${bmvCheck('up', '📤 上傳下單檔')}
+const get=(u,o)=>LF(u,o);
+let j;try{j=await (await get('/api/orderfiles')).json()}catch(e){alert('連不到叫貨系統：'+e.message);return}
 if(j.error){alert(j.error);return}if(!j.files||!j.files.length){alert('叫貨系統還沒有產生下單檔');return}
 const old=document.getElementById('__ycUp');if(old)old.remove();
 const box=document.createElement('div');box.id='__ycUp';box.style.cssText='position:fixed;right:12px;top:80px;z-index:2147483647;background:#fff;color:#111;border:2px solid #ff6a00;padding:10px 12px;border-radius:10px;font:13px sans-serif;box-shadow:0 4px 16px #0005;line-height:1.7;max-width:380px';
@@ -1542,8 +1556,8 @@ document.body.appendChild(box);draw();
 })().catch(e=>alert('失敗：'+e.message))`;
 document.getElementById('bmkUp').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_UP.replace(/\n/g, ''));
 document.getElementById('bmkUp').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在 1688 批量下單（上傳 Excel）的頁面按它', true); };
-document.getElementById('bmkUs').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_US.replace(/\n/g, ''));
-document.getElementById('bmkUs').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在 uSale（莫筆克）後台頁面按它', true); };
+document.getElementById('bmkUs').href = '#';   // 2026-12 搬家：uSale 自動匯入要本機小幫手（P5），先停用
+document.getElementById('bmkUs').onclick = e => { e.preventDefault(); msg('「🔁 uSale 自動匯出」還在搬家中（要本機小幫手），暫時請用舊叫貨系統的書籤', true); };
 // 每分鐘看一次：自動匯入了新庫存就重新載入；顯示 uSale 自動匯出狀態
 async function pollStamp() {
   try {
@@ -1564,11 +1578,11 @@ async function pollStamp() {
 setInterval(pollStamp, 60000); setTimeout(pollStamp, 1500);
 // 「傳麥頭給廠商」書籤：在 1688 旺旺頁按 → 讀已傳到倉儲後台、還沒傳麥頭的訂單 → 每家賣家傳麥頭圖片＋一則訊息（核對聊天對象、出錯就整批停）
 const BOOKMARKLET_MK = `(async()=>{
-${bmvCheck('mk', '💬 傳麥頭給廠商')}
-const L='http://localhost:8080',IM='https://air.1688.com/app/ocms-fusion-components-1688/def_cbu_web_im/index.html';
+const IM='https://air.1688.com/app/ocms-fusion-components-1688/def_cbu_web_im/index.html';
 const F=()=>document.querySelector('iframe.layout-iframe');
 if(location.host!=='air.1688.com'||!F()){if(confirm('請在 1688 旺旺（聊天）頁面按這個書籤。\\n\\n按「確定」打開旺旺。'))location.href=IM;return}
-let p;try{p=await (await fetch(L+'/api/marks/pending')).json()}catch(e){alert('連不到叫貨系統，請確認叫貨系統有開著');return}
+${RELAY}${bmvCheck('mk', '💬 傳麥頭給廠商')}
+let p;try{p=await (await LF('/api/marks/pending')).json();if(p.error)throw new Error(p.error)}catch(e){alert('連不到叫貨系統：'+e.message);return}
 const all=p.orders||[];const noPng=all.filter(o=>!o.png),noWw=all.filter(o=>o.png&&!o.ww),go=all.filter(o=>o.png&&o.ww);
 if(!go.length){alert(all.length?('有 '+all.length+' 張訂單還不能傳：\\n'+(noPng.length?'• '+noPng.length+' 張在「下載」資料夾找不到麥頭（請到倉儲後台那張叫貨單按「一鍵下載全部」）\\n':'')+(noWw.length?'• '+noWw.length+' 張不知道賣家旺旺：'+noWw.map(o=>o.order).join('、'):'')):'沒有要傳的麥頭。\\n\\n（要先在倉儲後台按「📤 傳到倉儲後台」）');return}
 const S={};for(const o of go){(S[o.ww]=S[o.ww]||{ww:o.ww,co:o.co,os:[]}).os.push(o)}const sellers=Object.values(S);
@@ -1582,7 +1596,7 @@ const self=()=>D().querySelectorAll('.message-item.self').length;
 const hdr=()=>{const h=D().querySelector('.conversation-header .go-shop-container');return h?[...h.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim():''};
 const failDlg=()=>{for(const d of [document,D()]){const t=[...d.querySelectorAll('.next-dialog,.next-message,[role=dialog],[role=alertdialog]')].find(e=>e.offsetParent&&/失败|重试|频繁|验证|限制/.test(e.innerText));if(t)return t.innerText.slice(0,60)}return ''};
 const open=async(ww,oid)=>{const u=new URL(F().src);u.searchParams.set('touid','cnalichn'+ww);u.searchParams.set('orderId',oid);u.searchParams.delete('traceParams');F().src=u.toString();await sl(1500);for(let k=0;k<40;k++){await sl(500);try{const h=hdr();if(D().querySelector('input[type=file][accept="image/*"]')&&D().querySelector('pre.edit[contenteditable=true]')&&(h===ww||h.startsWith(ww+':'))){await sl(2500);return true}}catch(e){}}return false};
-const img=async o=>{const b=await (await fetch(L+'/api/marks/png/'+o.order)).blob();const w=W(),d=D(),n0=self();const inp=d.querySelector('input[type=file][accept="image/*"]');const file=new w.File([await b.arrayBuffer()],o.order+'.png',{type:'image/png',lastModified:Date.now()});const dt=new w.DataTransfer();dt.items.add(file);inp.files=dt.files;inp.dispatchEvent(new w.Event('change',{bubbles:true}));for(let k=0;k<40;k++){await sl(500);const f=failDlg();if(f)return 'fail:'+f;if(self()>n0)return 'ok'}return 'timeout'};
+const img=async o=>{const b=await (await LF('/api/marks/png/'+o.order)).blob();const w=W(),d=D(),n0=self();const inp=d.querySelector('input[type=file][accept="image/*"]');const file=new w.File([await b.arrayBuffer()],o.order+'.png',{type:'image/png',lastModified:Date.now()});const dt=new w.DataTransfer();dt.items.add(file);inp.files=dt.files;inp.dispatchEvent(new w.Event('change',{bubbles:true}));for(let k=0;k<40;k++){await sl(500);const f=failDlg();if(f)return 'fail:'+f;if(self()>n0)return 'ok'}return 'timeout'};
 const txt=async()=>{const w=W(),d=D(),n0=self();const ed=d.querySelector('pre.edit[contenteditable=true]');ed.focus();const s=w.getSelection();s.selectAllChildren(ed);s.collapseToEnd();d.execCommand('insertText',false,p.msg);await sl(400);const key=p.msg.slice(0,6);if(!ed.innerText.includes(key))return 'input-failed';d.querySelector('button.send-btn').click();for(let k=0;k<30;k++){await sl(500);const f=failDlg();if(f)return 'fail:'+f;if(self()>n0){const last=[...d.querySelectorAll('.message-item.self')].pop();if(last&&last.innerText.includes(key))return 'ok'}}return 'timeout'};
 const okL=[],badL=[];let i=0,halt='',cf=0;
 for(const s of sellers){if(stop){halt='您按了停止';break}i++;say('傳麥頭 '+i+'/'+sellers.length+'：'+(s.co||s.ww));
@@ -1590,7 +1604,7 @@ for(const s of sellers){if(stop){halt='您按了停止';break}i++;say('傳麥頭
  let bad='';for(const o of s.os){const r=await img(o);if(r!=='ok'){bad=o.order+' 麥頭'+r;break}await sl(rnd(1500,3000))}
  if(!bad){const r=await txt();if(r!=='ok')bad='訊息'+r}
  if(bad){badL.push((s.co||s.ww)+'：'+bad);if(/fail/.test(bad)){halt='1688 跳出錯誤或驗證，整批停下';break}continue}
- await fetch(L+'/api/marks/done',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({orders:s.os.map(o=>o.order),note:s.ww})});okL.push((s.co||s.ww)+'（'+s.os.length+' 張）');
+ await LF('/api/marks/done',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({orders:s.os.map(o=>o.order),note:s.ww})});okL.push((s.co||s.ww)+'（'+s.os.length+' 張）');
  await sl(rnd(3000,6000))}
 box.remove();alert((halt?'⚠️ '+halt+'\\n\\n':'')+'傳好 '+okL.length+' 家：\\n'+okL.join('\\n')+(badL.length?'\\n\\n沒傳成功 '+badL.length+' 家：\\n'+badL.join('\\n'):'')+(sellers.length-okL.length-badL.length>0?'\\n\\n還沒傳：'+(sellers.length-okL.length-badL.length)+' 家（再按一次書籤會接著傳）':''));
 })().catch(e=>alert('失敗：'+e.message))`;
@@ -1736,7 +1750,8 @@ function npBm(L) {
   })().catch(e => alert('選品器書籤出錯：' + e.message));
 }
 document.getElementById('bmkNp').href = 'javascript:' + encodeURIComponent('(' + npBm.toString().replace(/\s*\n\s*/g, ' ') + ')(' + JSON.stringify(location.origin) + ')');
-document.getElementById('bmkNp').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在 1688 的搜尋結果、店家頁或商品頁按它', true); };
+document.getElementById('bmkNp').href = '#';   // 2026-12 搬家：選品器在 P5 搬，先停用
+document.getElementById('bmkNp').onclick = e => { e.preventDefault(); msg('「選品器」書籤還在搬家中，暫時請用舊叫貨系統的書籤', true); };
 
 let NP = null, NP_HAVE = new Set(), NP_VIEW = [], npSaveT = null;
 const NP_SET = [['npRate', 'rate'], ['npMult', 'mult'], ['npShip1688', 'ship1688'], ['npShipTw', 'shipTw'], ['npFee', 'fee'], ['npNet', 'net']];
@@ -2236,11 +2251,11 @@ async function loadNewSpecs() {
 }
 loadNewSpecs();
 // 「🔍 檢查 1688」書籤（用函式寫，toString 後放進書籤）
-const BOOKMARKLET_CK = '(' + (async () => {
-  const L = 'http://localhost:8080', V = 'BMV_CK';
+const BOOKMARKLET_CK = '(async()=>{if(location.host!=="detail.1688.com"){alert("請在 1688 商品頁（detail.1688.com 開頭的網址）按這個書籤");return}' + RELAY.replace(/\n/g, '') + 'await (' + (async () => {
+  const V = 'BMV_CK';
   if (location.host !== 'detail.1688.com') { alert('請在 1688 商品頁（detail.1688.com 開頭的網址）按這個書籤'); return; }
-  try { const ac = new AbortController(); setTimeout(() => ac.abort(), 4000); const j = await (await fetch(L + '/api/bmver?t=' + Date.now(), { cache: 'no-store', signal: ac.signal })).json(); if (j.ck && String(j.ck) !== V) { alert('「🔍 檢查 1688」這個書籤是舊版，請到叫貨系統把它重新拖到書籤列（舊的那個可以刪掉）。'); return; } } catch (e) { }
-  let t; try { t = await (await fetch(L + '/api/check/todo')).json(); } catch (e) { alert('連不到叫貨系統，請確認叫貨系統有開著（Chrome 若問要不要允許存取本機，請按允許，再按一次）'); return; }
+  try { const ac = new AbortController(); setTimeout(() => ac.abort(), 4000); const j = await (await LF('/api/bmver')).json(); if (j.ck && String(j.ck) !== V) { alert('「🔍 檢查 1688」這個書籤是舊版，請到叫貨系統把它重新拖到書籤列（舊的那個可以刪掉）。'); return; } } catch (e) { }
+  let t; try { t = await (await LF('/api/check/todo')).json(); if (t.error) throw new Error(t.error); } catch (e) { alert('連不到叫貨系統：' + e.message); return; }
   const its = t.items || [];
   if (!its.length) { alert(t.total ? '這一批 ' + t.total + ' 個都檢查完了，回叫貨系統看結果' : '沒有要檢查的商品。請先到叫貨系統按「🔍 下單前檢查」或「🆕 找新規格」'); return; }
   if (!confirm('要檢查 ' + its.length + ' 個 1688 商品嗎？' + (t.total > its.length ? '（接著上次，還剩 ' + its.length + '/' + t.total + '）' : '') + '\n\n每個間隔 5～9 秒慢慢讀，大約 ' + Math.ceil(its.length * 7 / 60) + ' 分鐘。\n這個分頁不要關，可以切去做別的事；右下角可以按停止。\n只會讀商品頁，不會下單。')) return;
@@ -2264,12 +2279,12 @@ const BOOKMARKLET_CK = '(' + (async () => {
     if (!/\/offer\/\d+/.test(r.url) || /_____tmd_____|nocaptcha|x5secdata|punish\?/.test(h)) { halt = '1688 要求驗證（滑塊）。請在這個分頁重新整理、手動滑一下驗證，休息幾分鐘後再按一次書籤，會接著查'; break; }
     const p = parse(h); if (!p.ok) { p.err = /商品已下架|已失效|不存在/.test(h) ? '商品已下架或失效' : '讀不到商品資料（可能下架、不支持交易）'; nErr++; }
     p.offer = it.offer; p.bcs = it.bcs || [];
-    try { const j = await (await fetch(L + '/api/check/result', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(p) })).json(); nNew += j.newSpecs ? 1 : 0; } catch (e) { halt = '連不到叫貨系統'; break; }
+    try { const j = await (await LF('/api/check/result', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(p) })).json(); nNew += j.newSpecs ? 1 : 0; } catch (e) { halt = '連不到叫貨系統'; break; }
     if (n < its.length) await sl(5000 + Math.random() * 4000);
   }
   box.remove();
   alert((halt ? '⚠️ ' + halt + '\n\n' : '') + '檢查了 ' + n + ' 個商品' + (nErr ? '，其中 ' + nErr + ' 個讀不到（下架／不支持交易）' : '') + (nNew ? '\n🆕 有 ' + nNew + ' 個商品出了新規格' : '') + '\n\n回叫貨系統：' + (t.mode === 'order' ? '按「產生 1688 批量下單檔」會先列出有問題的品' : '重新整理會看到新規格提醒'));
-}).toString().replace("'BMV_CK'", "'" + BMV.ck + "'") + ')().catch(e=>alert("失敗："+e.message))';
+}).toString().replace("'BMV_CK'", "'" + BMV.ck + "'") + ')()})().catch(e=>alert("失敗："+e.message))';
 document.getElementById('bmkCk').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_CK);
 document.getElementById('bmkCk').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在任一個 1688 商品頁按它', true); };
 
