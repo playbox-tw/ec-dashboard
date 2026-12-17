@@ -2141,7 +2141,8 @@ async function loadMe() {
   try { ME = await api('/api/me'); } catch (e) { return; }
   UDEFS = ME.defs || [];
   const w = document.getElementById('who');
-  w.innerHTML = ME.local ? `👤 這台電腦（管理員）` : `👤 ${esc(ME.name || ME.user)}${ME.user ? ' <a id="whoPw">改密碼</a>' : ''} <a href="/logout">登出</a>`;
+  w.innerHTML = ME.local ? `👤 這台電腦（管理員）` : `👤 ${esc(ME.name || ME.user)} <a id="whoOut" href="#">登出</a>`;
+  const out = document.getElementById('whoOut'); if (out) out.onclick = (e) => { e.preventDefault(); try { parent.App.logout(); } catch (x) { alert('請到儀表板左下角登出'); } };
   const pw = document.getElementById('whoPw'); if (pw) pw.onclick = () => { document.getElementById('pwForm').reset(); document.getElementById('pwDlg').showModal(); };
   document.getElementById('tabUsers').style.display = ME.admin ? '' : 'none';
   const miss = UDEFS.filter(d => d.k !== 'admin' && !can(d.k)).map(d => d.t);
@@ -2383,6 +2384,7 @@ let recoT = null;
 /* 每日新品清單（YouTube，最多 50 支）：可推薦＝台灣購買連結＋影片證據；待查＝缺購買連結，仍附影片證據。同款仍需人工確認 */
 async function loadYtDaily() {
   const box = document.getElementById('ytDailyList'); if (!box) return;
+  box.innerHTML = '<div class="muted">📺 每日新品清單（YouTube）還在舊的叫貨系統，請到舊系統看。</div>'; return;
   let d; try { d = await (await fetch('/ai001/api/radar/daily-list', { cache: 'no-store' })).json(); } catch (e) { box.innerHTML = '<div class="muted">每日新品清單讀取失敗：' + esc(e.message) + '</div>'; return; }
   if (!d.rows || !d.rows.length) { box.innerHTML = '<div class="muted">每日新品清單：尚無資料（每天 07:30 排程產生）</div>'; return; }
   const row = r => {

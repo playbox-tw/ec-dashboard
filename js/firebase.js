@@ -1861,6 +1861,18 @@ try {
     if (typeof id !== 'string' || !id || id.includes('/')) throw new Error('叫貨系統：文件 id 不合法 ' + id);
     return doc(db, col, id);
   };
+  // putDocs 分批（純函式）：照順序切，一批 ≤ maxN 份、估計 ≤ maxBytes（JSON UTF-8 位元組＋每份 200 位元組名稱開銷）；單份超過上限自己一批
+  const poPutDocsGroups = (list, maxN = 400, maxBytes = 4 * 1024 * 1024) => {
+    const enc = new TextEncoder(); const groups = []; let cur = [], curB = 0;
+    for (const x of list) {
+      const b = enc.encode(JSON.stringify(x.data)).length + 200;
+      if (cur.length && (cur.length >= maxN || curB + b > maxBytes)) { groups.push(cur); cur = []; curB = 0; }
+      cur.push(x); curB += b;
+    }
+    if (cur.length) groups.push(cur);
+    return groups;
+  };
+  window.__poPutDocsGroups = poPutDocsGroups;
   window.__cloudPurchase = {
     DELETE: KPI_DELETE,
     TS: KPI_TS,
@@ -1885,15 +1897,18 @@ try {
       }, onErr);
     },
     writePaths: (col, id, pairs) => kpiWriteTo(poRef(col, id), pairs).then(() => ({ ok: true })),
-    // putDocs([{col, id, data}])：整份覆蓋；超過 400 份分批（每批各自原子）
+    // putDocs([{col, id, data}])：整份覆蓋；分批送（每批各自原子）：一批最多 400 份、估計大小不超過 4 MB
+    //   （Firestore 單次寫入請求上限約 10 MiB；舊叫貨資料約 10 MB，一次送會整批失敗。大小用 JSON 的 UTF-8 位元組估、留一倍餘裕。
+    //   分組是純函式 window.__poPutDocsGroups，離線可驗）
     putDocs: async (list) => {
       if (!Array.isArray(list) || !list.length) return { ok: true, n: 0 };
-      for (let i = 0; i < list.length; i += 400) {
+      const groups = poPutDocsGroups(list);
+      for (const g of groups) {
         const b = writeBatch(db);
-        list.slice(i, i + 400).forEach(x => b.set(poRef(x.col, x.id), kpiVal(x.data)));
+        g.forEach(x => b.set(poRef(x.col, x.id), kpiVal(x.data)));
         await b.commit();
       }
-      return { ok: true, n: list.length };
+      return { ok: true, n: list.length, batches: groups.length };
     },
   };
 
