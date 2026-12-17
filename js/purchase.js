@@ -1215,6 +1215,19 @@ route('POST', /^\/api\/check\/result$/, async (q) => {
 export const PO_BMV = { ord: 3, bo: 8, us: 3, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 purchase/app.html 的 BMV 一樣（書籤內容改了兩邊一起 +1）
 const RELAY_ORIGINS = [/^https:\/\/([a-z0-9-]+\.)*1688\.com$/, /^https:\/\/playbox-admin-playbox-a-s-projects\.vercel\.app$/, /^https:\/\/ec\.mallbic\.com$/];
 const relayOriginOk = o => RELAY_ORIGINS.some(re => re.test(o)) || (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
+// 轉接只放行書籤真的會叫的路由（purchase/app.html 各 BOOKMARKLET 裡的 LF(...)）；其他（全部清除、改母表…）一律 403。
+// 🔴 書籤多叫一支新路由，要加在這裡。
+export const PO_RELAY_ALLOW = [
+  ['GET', /^\/api\/bmver$/],
+  ['POST', /^\/api\/orderlog\/match$/],                                   // 📥 傳 1688 訂單
+  ['GET', /^\/api\/backoffice\/pending$/], ['POST', /^\/api\/backoffice\/(done|master)$/],   // 📤 傳到倉儲後台
+  ['GET', /^\/api\/marks\/pending$/], ['POST', /^\/api\/marks\/done$/],     // 💬 傳麥頭
+  ['GET', /^\/api\/marks\/png\/\d+$/], ['POST', /^\/api\/marks\/png\/\d+$/],
+  ['GET', /^\/api\/orderfiles$/], ['GET', /^\/api\/orderfile$/], ['POST', /^\/api\/orderfile\/up$/],   // 📤 上傳下單檔
+  ['POST', /^\/api\/usale\/beat$/],                                       // 🔁 uSale 自動匯出
+  ['GET', /^\/api\/check\/todo$/], ['POST', /^\/api\/check\/result$/],      // 🔍 檢查 1688
+];
+export const poRelayAllowed = (method, path) => { const m = String(method || 'GET').toUpperCase(); return PO_RELAY_ALLOW.some(([mm, re]) => mm === m && re.test(path)); };
 let relayOn = false;
 export function poRelayStart() {
   if (relayOn) return; relayOn = true;
@@ -1238,6 +1251,7 @@ export function poRelayStart() {
     if (d.op !== 'api') return;
     n++; lastPath = String(d.method || 'GET') + ' ' + String(d.path || ''); draw();
     let r;
+    if (!poRelayAllowed(d.method, String(d.path || ''))) { console.warn('[叫貨轉接] 書籤不能叫這個功能：' + lastPath); reply({ op: 'res', id: d.id, ...J({ error: '書籤不能使用這個功能（' + lastPath + '），請到儀表板的叫貨頁操作' }, 403) }); return; }
     try { r = await poApi({ method: d.method, path: String(d.path || ''), query: String(d.query || ''), headers: d.headers || {}, body: d.body }); }
     catch (x) { r = J({ error: x.message || String(x) }, 500); }
     reply({ op: 'res', id: d.id, status: r.status, type: r.type, body: r.body });
