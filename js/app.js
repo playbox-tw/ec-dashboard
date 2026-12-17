@@ -59,6 +59,18 @@ window.__ensureProfit = function () {
   return window.__profitLoaded;
 };
 
+// 叫貨系統（採購 → 叫貨，2026-12 從本機叫貨系統搬來；docs/plan-purchase-order.md）：js/purchase.js 一樣不靜態 import，
+//   進叫貨頁時才載（purchase/app.html 的 bridge.js 也會呼叫這支）。
+window.__purchaseLoaded = null;
+window.__ensurePurchase = function () {
+  if (window.__purchaseLoaded) return window.__purchaseLoaded;
+  var ver = '';
+  try { ver = (document.querySelector('meta[name="app-version"]') || {}).content || ''; } catch (e) {}
+  window.__purchaseLoaded = import('./purchase.js?v=' + ver)
+    .catch(function (e) { window.__purchaseLoaded = null; console.error('[叫貨] 動態載入失敗（可重試）', e); throw e; });
+  return window.__purchaseLoaded;
+};
+
 const Store = {
   KEYS: {
     users: 'ec.users',
@@ -1291,6 +1303,8 @@ const App = {
 
   render() {
     const main = document.getElementById('main-content');
+    // 採購 → 叫貨：整個舊畫面放在 iframe（js/pages/offices.js viewPurchase）。刻意不在 CLOUD_RENDER_ROUTES：重畫會把 iframe 整個重開。
+    if (this.route === 'office-d2-order') { main.innerHTML = this.viewPurchase(); this.bindPurchase(); return; }
     if (this.route && this.route.startsWith('office-')) {
       const rest = this.route.slice('office-'.length); // 例如 'd1' / 'd1-profit' / 'd1-insight'
       const firstDash = rest.indexOf('-');

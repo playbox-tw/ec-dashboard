@@ -57,8 +57,18 @@
 
 ## 3. 畫面
 
-「各辦公室 → 採購」底下新增路由 `purchase`（新檔 `js/pages/purchase.js`、`css/purchase.css`），子分頁：
-叫貨單｜補貨計算｜商品母表｜叫貨紀錄｜倍率設定｜匯入商品列表｜新品｜庫存警示｜知蝦｜書籤工具。
+（P2 實作後改寫）側欄「採購 → 叫貨」＝路由 `office-d2-order`（`js/app.js` render 開頭、`js/pages/offices.js` 的 `viewPurchase`）。
+畫面**不重寫**：舊叫貨系統的 index.html 原樣搬成 `purchase/app.html`，放在同網址的 iframe 裡（CSS／JS 跟儀表板完全隔開，舊畫面的 2000 多行程式不用改）。
+
+- `purchase/bridge.js`（app.html 第一支 script）：把畫面裡的 `fetch('/api/…')`（含寫死的 `http://localhost:8080/api/…`）攔下來，
+  交給上層的 `window.__poApi`；其他網址照常連線。直接開 app.html（不在儀表板裡）只顯示「請從儀表板開啟」。
+- `js/purchase.js` 的 `__poApi`：照 server.ps1 同名路由一支一支改寫成讀寫 Firestore（行號註在程式旁邊）。還沒搬的路由回 501「這個功能還在搬家中，暫時請用舊的叫貨系統」。
+- 權限：叫貨系統不再自己管帳號，用儀表板登入者。管理員＝舊 admin；一般帳號＝order／master／log／send；唯讀帳號一律不能寫（`__poApi` 擋一次、唯讀守衛再擋一次）。
+  改密碼、帳號管理都回「請到儀表板帳號管理」。
+- 熱資料（`po_master`、`po_orderlog`、`po_items`）進頁時各開一個整個 collection 的訂閱當快取；寫成功後馬上把改動套進快取（`hotWrite`），緊接著的讀取才不會讀到舊值。
+- uSale 匯出的 xlsx 是 ZIP64（本機標頭大小寫 FFFFFFFF），SheetJS 0.18.5 會配 4 GB 記憶體失敗；`poZip64Fix` 先照中央目錄把檔案重排成一般 zip（不解壓）。
+- ⚠ iframe 每次 `App.render()` 都會重開，所以 `office-d2-order` 刻意不在 `CLOUD_RENDER_ROUTES`。
+- ⚠ `purchase/app.html`、`bridge.js` 沒有 `?v=` 版號（app.html 是靜態檔）；iframe 網址帶 `?v=版號`，bridge.js 有改時要注意 GitHub Pages 10 分鐘快取。
 
 ## 4. 書籤
 
@@ -71,7 +81,7 @@
 |---|---|---|
 | P0 | 本機測試環境：假 Firestore（攔掉所有對正式資料庫的連線） | 開站、登入、點頁面，Network 裡 0 筆打到 firestore.googleapis.com |
 | P1 | `__cloudPurchase` 資料層＋搬資料腳本（先只產生檔案、不上傳） | 搬家檔逐筆比對舊資料一致 |
-| P2 | 商品母表、叫貨紀錄（看、搜尋、編輯） | 跟舊系統同一份資料畫面一致 |
+| P2 | 商品母表、叫貨紀錄（看、搜尋、編輯） | 跟舊系統同一份資料畫面一致 ✅ 2026-12-17 離線實測：`/api/state` 跟舊伺服器逐欄相同；同一份 uSale 檔匯入 4080 筆逐欄相同；叫貨數、母表、叫貨紀錄（填單號／同訂單一起填／手動單／刪除）、倍率、叫貨單讀寫都讀回正確 |
 | P3 | 匯入商品列表、倍率、補貨計算、叫貨單、1688 批量下單檔 | 同一份庫存檔，新舊算出的叫貨量、下單檔逐列一致 |
 | P4 | 書籤改版（回填單號、1688 訂單、倉儲後台、麥頭） | 在 1688／倉儲後台實際跑一輪 |
 | P5 | 新品、庫存警示、知蝦＋本機小幫手 | 小幫手寫入、網頁看得到 |

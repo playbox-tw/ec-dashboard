@@ -101,6 +101,9 @@ export function poKvJoin(head, parts) {
   return Object.assign({}, ...ps.map(p => p.v || {}));
 }
 
+export const poSheetSummary = s => ({ id: s.id, title: s.title || '', named: !!s.named, date: s.date || '', bo: s.bo || '', savedAt: s.savedAt || '',
+  count: s.count || 0, pcs: s.pcs || 0, orders: s.orders || 0, amount: s.amount || 0 });
+
 /* ---------- 從舊系統 data\ 的檔案產生全部文件（純函式；不讀不寫雲端） ---------- */
 // files：{ 'map1688.json': 文字, 'master_edits.json': 文字, 'orderlog.json': 文字, 'items.json': 文字, 'orders1688.tsv': 文字, … }
 // 回傳 { docs:[{col,id,data}], report:{…}, problems:[…] }
@@ -188,6 +191,23 @@ export function poBuildFromOld(files, opts = {}) {
     report.orders1688 = { lines: lines.length };
   }
 
+  // 6) 叫貨單（舊 data\sheets\{id}.json）→ po_misc/sheet_{id}＋索引 sheets_index（列表只讀索引）
+  const sheetIdx = {};
+  for (const name of Object.keys(files).filter(n => /^sheets\/[0-9_]+\.json$/.test(n)).sort()) {
+    const s = parse(name, null);
+    if (!s || !s.id) continue;
+    docs.push(...poKvPlan('sheet_' + s.id, s, at));
+    sheetIdx[s.id] = poSheetSummary(s);
+  }
+  if (Object.keys(sheetIdx).length) { docs.push(...poKvPlan('sheets_index', sheetIdx, at)); report.sheets = Object.keys(sheetIdx).length; }
+
+  // 7) 倍率修改紀錄（settings-history.log，一行一筆）→ 字串陣列
+  if (files['settings-history.log'] != null) {
+    const lines = String(files['settings-history.log']).replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim() !== '');
+    docs.push(...poKvPlan('settings_log', lines, at));
+    report.settings_log = lines.length;
+  }
+
   // 檢查：每份都不超過上限、id 不重複、Firestore 存得下（陣列不能直接裝陣列、欄位名不能空白或 __x__、不能有 undefined）
   const seen = new Set();
   for (const d of docs) {
@@ -260,4 +280,536 @@ export async function poImportOld(files, { commit = false } = {}) {
   return { ok: bad.length === 0, written: plan.docs.length, readbackBad: bad, report: plan.report };
 }
 
-Object.assign(window, { __poBuildFromOld: poBuildFromOld, __poImportOld: poImportOld, __poReadMaster: poReadMaster, __poReadKv: poReadKv, __poShardOf: poShardOf });
+/* =====================================================================================================
+ * 舊畫面的 /api/* 轉接（purchase/app.html 的 bridge.js 把 fetch('/api/…') 轉來這裡：window.__poApi(req)）
+ *   req = { method, path, query, headers:{小寫}, body: 字串 | Blob | null }
+ *   回傳 { status, type, body }；body 是字串（JSON）或 ArrayBuffer。
+ *   每支照舊 server.ps1 同名路由的行為寫（行號註在旁邊），只是存檔改寫雲端。
+ * ===================================================================================================== */
+const DEFAULT_SETTINGS = { presets: { '星期一': { '爆品': 1.8, 'A級': 1.6, '其他': 0.8 }, '星期四': { '爆品': 1.2, 'A級': 1.1, '其他': 0 } },
+  active: 'auto', newDays: 30, roundUnit: 10, minGap: 5, weights: { w3: 0.4, w10: 0.3, w30: 0.3 }, sourceDir: '', mapFiles: [] };
+const PERM_DEFS = { order: '叫貨／產生 1688 下單檔', master: '改商品母表', log: '改叫貨紀錄／訂單號／叫貨單', send: '傳倉儲後台／傳麥頭／上傳下單檔', admin: '管理員（全部權限＋帳號管理）' };
+const pad2 = n => String(n).padStart(2, '0');
+const nowStr = (sec) => { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (sec ? ':' + pad2(d.getSeconds()) : ''); };
+const ymd = (d = new Date()) => d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
+class PoErr extends Error { constructor(msg, status) { super(msg); this.status = status || 500; } }
+const fail = (msg, status) => { throw new PoErr(msg, status); };
+
+// ---- 登入者 → 舊系統權限（舊 Get-NeedPerm / Has-Perm） ----
+function poMe() {
+  const u = App.currentUser;
+  if (!u) return null;
+  const ro = !!(App.isReadOnly && App.isReadOnly());
+  const perms = u.role === 'admin' ? ['admin'] : ro ? [] : ['order', 'master', 'log', 'send'];
+  return { user: u.username || '', name: u.name || u.username || '', perms, local: false, ro };
+}
+const hasPerm = (me, k) => !!me && (me.perms.includes('admin') || me.perms.includes(k));
+function needPerm(m, p) {
+  if (m === 'GET') {
+    if (p === '/api/users' || p === '/api/activity') return 'admin';
+    if (p.startsWith('/api/marks/') || p.startsWith('/api/backoffice/') || p.startsWith('/api/orderfile')) return 'send';
+    return '';
+  }
+  if (p === '/api/me/password') return '';
+  if (p.startsWith('/api/users/') || p === '/api/clearall' || p === '/api/restore-last') return 'admin';
+  if (p.startsWith('/api/master/')) return 'master';
+  if (p.startsWith('/api/orderlog/') || p.startsWith('/api/sheets/')) return 'log';
+  if (p.startsWith('/api/marks/') || p.startsWith('/api/backoffice/') || p.startsWith('/api/orderfile') || p.startsWith('/api/usale/')) return 'send';
+  return 'order';
+}
+
+// ---- 熱資料快取：母表、叫貨紀錄、商品列表各開一個整個 collection 的訂閱（進叫貨頁才開、之後一直開著） ----
+const HOT = {};
+function hot(col) {
+  if (HOT[col]) return HOT[col];
+  const h = HOT[col] = { data: null, ready: null, err: null, unsub: null };
+  h.ready = new Promise((res, rej) => {
+    const to = setTimeout(() => rej(new Error('讀取叫貨資料逾時（' + col + '）')), 30000);
+    h.unsub = cp().subscribe(col, null, (all, meta) => {
+      h.data = all;
+      if (!meta.fromCache) { clearTimeout(to); res(); }
+    }, e => { h.err = e; clearTimeout(to); rej(e); });
+  });
+  h.ready.catch(() => { delete HOT[col]; try { h.unsub && h.unsub(); } catch (e) {} });
+  return h;
+}
+async function hotData(col) { const h = hot(col); await h.ready; return h.data || {}; }
+async function masterAll() {
+  const all = await hotData('po_master');
+  const out = { map: {}, edits: {}, loc: {}, wh: {}, names: {} };
+  Object.keys(all).sort().forEach(id => { for (const k of Object.keys(out)) Object.assign(out[k], all[id][k] || {}); });
+  return out;
+}
+async function orderLog() {   // 依 seq 排好的列陣列，每列多帶 _doc（批次文件 id）
+  const all = await hotData('po_orderlog');
+  const rows = [];
+  for (const [docId, d] of Object.entries(all)) for (const r of Object.values(d.rows || {})) rows.push(Object.assign({}, r, { _doc: docId }));
+  rows.sort((a, b) => (a.seq - b.seq) || String(a.id).localeCompare(String(b.id)));
+  return rows;
+}
+const olOut = r => { const o = Object.assign({}, r); delete o._doc; delete o.seq; return o; };
+async function itemsDoc() {
+  const all = await hotData('po_items');
+  const m = all.meta;
+  if (!m || m.cleared || !m.shards) return null;
+  const items = [];
+  for (let i = 0; i < m.shards; i++) { const s = all['s' + i]; if (!s) fail('商品列表少了第 ' + i + ' 片，請重新整理'); items.push(...(s.items || [])); }
+  return { importedAt: m.importedAt || '', report: m.report || [], items };
+}
+// 整批換掉商品列表（匯入、刪品項、復原都走這裡）
+async function itemsPut(inv) {
+  const docs = [];
+  if (!inv) { docs.push({ col: 'po_items', id: 'meta', data: { schema: 1, cleared: true, importedAt: '', report: null, shards: 0, count: 0 } }); }
+  else {
+    const parts = []; let cur = [], curB = 0;
+    for (const x of inv.items) { const b = poBytes(x) + 1; if (cur.length && curB + b > PO_DOC_MAX - 4096) { parts.push(cur); cur = []; curB = 0; } cur.push(x); curB += b; }
+    if (cur.length) parts.push(cur);
+    parts.forEach((p, i) => docs.push({ col: 'po_items', id: 's' + i, data: { schema: 1, part: i, items: p } }));
+    // meta 最後寫：同一批（writeBatch）一起生效，讀的人不會看到 meta 指到還沒寫的片
+    docs.push({ col: 'po_items', id: 'meta', data: { schema: 1, importedAt: inv.importedAt || '', report: inv.report || [], shards: parts.length, count: inv.items.length } });
+  }
+  const r = await cp().putDocs(docs);
+  if (!(r && r.ok)) fail('寫入被擋下（唯讀帳號或本機防護），沒有存', 403);
+  const h = HOT.po_items; if (h && h.data) docs.forEach(d => { h.data[d.id] = d.data; });
+}
+// 寫熱資料（母表、叫貨紀錄）：寫成功後馬上把同樣的改動套到本機快取。
+//   訂閱的新快照可能晚一點才到；不先套，緊接著的讀取（例如改完單號馬上重抓叫貨紀錄）會讀到舊值。快照到了會整份蓋過，以雲端為準。
+async function hotWrite(col, id, pairs) {
+  await writeOk(cp().writePaths(col, id, pairs));
+  const h = HOT[col]; if (!h || !h.data) return;
+  const D = cp().DELETE;
+  const docData = h.data[id] = Object.assign({}, h.data[id] || {});
+  for (const [segs, v] of pairs) {
+    let o = docData;
+    for (let i = 0; i < segs.length - 1; i++) { const k = segs[i]; o[k] = (o[k] && typeof o[k] === 'object') ? Object.assign({}, o[k]) : {}; o = o[k]; }
+    const last = segs[segs.length - 1];
+    if (v === D) delete o[last]; else o[last] = (v && typeof v === 'object') ? JSON.parse(JSON.stringify(v)) : v;
+  }
+}
+
+// ---- 冷資料 KV（po_misc） ----
+async function kvGet(key, def) { const v = await poReadKv(key, 'server'); return v === undefined ? def : v; }
+async function kvPut(key, value) {
+  const r = await cp().putDocs(poKvPlan(key, value, nowStr(true)));
+  if (!(r && r.ok)) fail('寫入被擋下（唯讀帳號或本機防護），沒有存', 403);
+}
+// 改 KV 物件裡的一個欄位：文件只有一片就只寫那一格（多人同時改不互蓋）；切片了就整份讀改寫
+async function kvField(key, field, value) {
+  const h = await cp().getDoc('po_misc', key, 'server');
+  const D = cp().DELETE;
+  if (!h.exists || ((!h.data.parts || h.data.parts === 1) && h.data.v !== null && !h.data.spill)) {
+    const pairs = [[['v', field], value === undefined ? D : value]];
+    if (!h.exists) pairs.unshift([['schema'], 1], [['key'], key], [['parts'], 1]);
+    await writeOk(cp().writePaths('po_misc', key, pairs));
+    return;
+  }
+  const v = await kvGet(key, {});
+  if (value === undefined) delete v[field]; else v[field] = value;
+  await kvPut(key, v);
+}
+async function writeOk(p) { const r = await p; if (!(r && r.ok)) fail('寫入被擋下（唯讀帳號或本機防護），沒有存', 403); return r; }
+
+// ---- 叫貨紀錄寫入：pairs 依批次文件分組，一份文件一次 writePaths ----
+async function olWrite(byDoc) {
+  for (const [docId, pairs] of Object.entries(byDoc)) if (pairs.length) await hotWrite('po_orderlog', docId, pairs);
+}
+async function olAdd(batch, at, newRows) {
+  if (!newRows.length) return;
+  if (!poKeyOk(batch) || batch.includes('/')) fail('批次名稱不合法：' + batch);
+  const rows = await orderLog();
+  let seq = rows.reduce((m, r) => Math.max(m, Number(r.seq) || 0), -1);
+  const all = await hotData('po_orderlog');
+  const pairs = [];
+  if (!all[batch]) pairs.push([['schema'], 1], [['batch'], batch], [['at'], at]);
+  for (const r of newRows) pairs.push([['rows', r.id], Object.assign({}, r, { seq: ++seq })]);
+  await hotWrite('po_orderlog', batch, pairs);
+}
+
+// ---- 叫貨單（舊 Save-Sheet，server.ps1:270） ----
+async function saveSheet(bo) {
+  if (!bo) return null;
+  const rows = (await orderLog()).filter(r => r.bo != null && String(r.bo) === bo && r.status !== '取消');
+  if (!rows.length) return null;
+  const M = await masterAll(); const inv = await itemsDoc();
+  const iv = {}; (inv ? inv.items : []).forEach(x => { iv[x.bc] = x; });
+  const d0s = String(rows[0].at || '').slice(0, 10); const d0 = /^\d{4}-\d{2}-\d{2}$/.test(d0s) ? new Date(d0s.replace(/-/g, '/')) : new Date();
+  const items = rows.map(r => {
+    const x = iv[r.bc]; const nv = M.names[r.bc];
+    const pr = parseFloat(r.price) || 0;
+    return { bc: String(r.bc), name: String(r.name || ''), style: x ? String(x.style || '') : (nv && nv.length > 1 ? String(nv[1]) : ''),
+      size: x ? String(x.size || '') : (nv && nv.length > 2 ? String(nv[2]) : ''), pcs: parseInt(r.pcs) || 0, pack: parseInt(r.pack) || 0, qty: parseInt(r.qty) || 0,
+      spec: String(r.spec || ''), wh: String(r.wh || ''), seller: String(r.seller || ''), order1688: String(r.order1688 || ''), price: String(r.price || ''),
+      amount: Math.round(pr * (parseInt(r.qty) || 0) * 100) / 100, ono: String(r.ono || ''), offer: String(r.offer || ''), at: String(r.at || '') };
+  });
+  const id = ymd(d0) + '_' + bo;
+  const sh = { id, title: (d0.getMonth() + 1) + '/' + d0.getDate() + ' 叫貨數', date: d0.getFullYear() + '-' + pad2(d0.getMonth() + 1) + '-' + pad2(d0.getDate()), bo,
+    savedAt: nowStr(), count: items.length, pcs: items.reduce((s, i) => s + i.pcs, 0),
+    orders: new Set(items.map(i => i.order1688).filter(Boolean)).size, amount: Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100, items };
+  const old = await kvGet('sheet_' + id, null);
+  if (old && old.named) { sh.title = String(old.title); sh.named = true; }
+  await kvPut('sheet_' + id, sh);
+  await kvField('sheets_index', id, poSheetSummary(sh));
+  return sh;
+}
+
+// ---- uSale 匯出的 xlsx 是 ZIP64 格式（本機標頭的大小欄寫 FFFFFFFF），SheetJS 0.18.5 會照那個數字配 4 GB 記憶體而失敗
+//   （錯誤訊息「Array buffer allocation failed」）。這裡照中央目錄的真實大小，把檔案重新排成一般 zip：壓縮資料原封不動、不解壓。
+//   不是 ZIP64 的檔案原樣回傳。純函式：輸入 ArrayBuffer，輸出 ArrayBuffer。
+export function poZip64Fix(ab) {
+  const dv = new DataView(ab); const u8 = new Uint8Array(ab); const n = ab.byteLength;
+  if (n < 30 || dv.getUint32(0, true) !== 0x04034b50) return ab;
+  let eocd = -1;
+  for (let i = n - 22; i >= Math.max(0, n - 22 - 65535); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return ab;
+  let cnt = dv.getUint16(eocd + 10, true), cdOff = dv.getUint32(eocd + 16, true);
+  let zip64 = false;
+  if ((cnt === 0xffff || cdOff === 0xffffffff) && eocd >= 20 && dv.getUint32(eocd - 20, true) === 0x07064b50) {
+    const z = Number(dv.getBigUint64(eocd - 12, true));
+    if (dv.getUint32(z, true) !== 0x06064b50) throw new Error('Excel 檔案的 ZIP64 結尾讀不懂');
+    cnt = Number(dv.getBigUint64(z + 32, true)); cdOff = Number(dv.getBigUint64(z + 48, true)); zip64 = true;
+  }
+  const ents = [];
+  let p = cdOff;
+  for (let k = 0; k < cnt; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('Excel 檔案的目錄讀不懂');
+    const e = { flags: dv.getUint16(p + 8, true), method: dv.getUint16(p + 10, true), time: dv.getUint16(p + 12, true), date: dv.getUint16(p + 14, true),
+      crc: dv.getUint32(p + 16, true), csize: dv.getUint32(p + 20, true), usize: dv.getUint32(p + 24, true), off: dv.getUint32(p + 42, true) };
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    e.name = u8.slice(p + 46, p + 46 + nl);
+    for (let x = p + 46 + nl; x + 4 <= p + 46 + nl + xl;) {
+      const id = dv.getUint16(x, true), sz = dv.getUint16(x + 2, true);
+      if (id === 0x0001) {
+        let q = x + 4; zip64 = true;
+        if (e.usize === 0xffffffff) { e.usize = Number(dv.getBigUint64(q, true)); q += 8; }
+        if (e.csize === 0xffffffff) { e.csize = Number(dv.getBigUint64(q, true)); q += 8; }
+        if (e.off === 0xffffffff) { e.off = Number(dv.getBigUint64(q, true)); q += 8; }
+      }
+      x += 4 + sz;
+    }
+    ents.push(e); p += 46 + nl + xl + cl;
+  }
+  // 本機標頭寫 FFFFFFFF 也算要轉
+  if (!zip64 && !ents.some(e => dv.getUint32(e.off + 18, true) === 0xffffffff)) return ab;
+  if (ents.some(e => e.csize >= 0xffffffff || e.usize >= 0xffffffff)) throw new Error('Excel 檔案太大（超過 4 GB），讀不了');
+  let total = 22;
+  ents.forEach(e => { total += 30 + e.name.length + e.csize + 46 + e.name.length; });
+  const out = new ArrayBuffer(total); const o = new DataView(out); const ob = new Uint8Array(out);
+  let w = 0; const locOff = [];
+  ents.forEach(e => {
+    const nl = dv.getUint16(e.off + 26, true), xl = dv.getUint16(e.off + 28, true);
+    const ds = e.off + 30 + nl + xl;
+    locOff.push(w);
+    o.setUint32(w, 0x04034b50, true); o.setUint16(w + 4, 20, true); o.setUint16(w + 6, e.flags & 0x0800, true); o.setUint16(w + 8, e.method, true);
+    o.setUint16(w + 10, e.time, true); o.setUint16(w + 12, e.date, true); o.setUint32(w + 14, e.crc, true); o.setUint32(w + 18, e.csize, true);
+    o.setUint32(w + 22, e.usize, true); o.setUint16(w + 26, e.name.length, true); o.setUint16(w + 28, 0, true);
+    ob.set(e.name, w + 30); ob.set(u8.subarray(ds, ds + e.csize), w + 30 + e.name.length);
+    w += 30 + e.name.length + e.csize;
+  });
+  const cd = w;
+  ents.forEach((e, i) => {
+    o.setUint32(w, 0x02014b50, true); o.setUint16(w + 4, 20, true); o.setUint16(w + 6, 20, true); o.setUint16(w + 8, e.flags & 0x0800, true);
+    o.setUint16(w + 10, e.method, true); o.setUint16(w + 12, e.time, true); o.setUint16(w + 14, e.date, true); o.setUint32(w + 16, e.crc, true);
+    o.setUint32(w + 20, e.csize, true); o.setUint32(w + 24, e.usize, true); o.setUint16(w + 28, e.name.length, true);
+    o.setUint32(w + 42, locOff[i], true); ob.set(e.name, w + 46);
+    w += 46 + e.name.length;
+  });
+  o.setUint32(w, 0x06054b50, true); o.setUint16(w + 8, ents.length, true); o.setUint16(w + 10, ents.length, true);
+  o.setUint32(w + 12, w - cd, true); o.setUint32(w + 16, cd, true);
+  return out;
+}
+
+// ---- 匯入 uSale「商品列表」Excel（舊 Import-Inventory，server.ps1:83；Excel 改用瀏覽器的 SheetJS 讀） ----
+const XLSX_ = () => window.XLSX || fail('Excel 讀取元件還沒載入，請稍等再試');
+async function importInventory(file, fileName, fileTime) {
+  const need = ['品項條碼', '商品名稱', '可用庫存', '未到貨', '3日銷售數', '10日銷售數', '30日銷售數', '商品標籤', '建立時間'];
+  const wb = XLSX_().read(poZip64Fix(await file.arrayBuffer()), { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const aoa = XLSX_().utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+  const headers = (aoa[0] || []).map(h => String(h == null ? '' : h).trim());
+  const name = fileName.replace(/\.[^.]+$/, '').replace(/^\d{8}_\d{6}_/, '');
+  const miss = need.filter(k => !headers.includes(k));
+  if (miss.length) fail(name + ' 缺少欄位：' + miss.join('、'));
+  const recs = [];
+  for (let i = 1; i < aoa.length; i++) {
+    const h = {}; let empty = true;
+    headers.forEach((k, j) => { const v = aoa[i][j]; const s = v == null ? '' : String(v).trim(); if (s !== '') empty = false; if (k !== '' || !(k in h)) h[k] = s; });
+    if (!empty) recs.push(h);
+  }
+  const num = s => { const t = String(s).trim(); if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) return null; return parseFloat(t); };
+  const items = [], seen = {};
+  let cnt = 0, stopped = 0, warn = 0;
+  for (const r of recs) {
+    const bc = r['品項條碼'] || ''; const flags = [];
+    if (`${r['商品名稱'] || ''} ${r['樣式'] || ''} ${r['尺寸'] || ''}`.includes('【C】')) { stopped++; continue; }
+    if (!bc) flags.push('缺條碼'); else if (!/^[A-Za-z]{1,3}\d{1,4}-\d{1,3}$/.test(bc)) flags.push('條碼格式異常');
+    if (bc && seen[bc]) flags.push(`條碼重複（亦見於 ${seen[bc]}）`); else if (bc) seen[bc] = name;
+    const n = {};
+    for (const k of ['可用庫存', '需求', '未到貨', '3日銷售數', '10日銷售數', '30日銷售數']) {
+      const v = r[k] == null ? '' : r[k];
+      if (v === '') n[k] = 0; else { const x = num(v); if (x == null || x < 0) { flags.push(`${k} 數值異常(${v})`); n[k] = 0; } else n[k] = x; }
+    }
+    const tag = String(r['商品標籤'] || '');
+    let g;
+    if (/kelly|inna/i.test(tag)) g = '爆品'; else if (tag.includes('A級')) g = 'A級'; else if (tag.trim() === '') g = '其他'; else { g = '其他'; flags.push(`未知標籤（${tag}），暫列其他`); }
+    if (flags.length) warn++;
+    const cost = '存貨成本' in r ? num(r['存貨成本']) : null, saleCost = '銷售成本' in r ? num(r['銷售成本']) : null;
+    items.push({ bc, pid: r['商品編號'] == null ? null : r['商品編號'], name: r['商品名稱'], style: r['樣式'] == null ? null : r['樣式'], size: r['尺寸'] == null ? null : r['尺寸'], grade: g,
+      avail: n['可用庫存'], demand: n['需求'], inbound: n['未到貨'], s3: n['3日銷售數'], s10: n['10日銷售數'], s30: n['30日銷售數'],
+      tag, srcFile: name, created: r['建立時間'] || '', cost, saleCost, flags: flags.join('；') });
+    cnt++;
+  }
+  const gc = { '爆品': 0, 'A級': 0, '其他': 0 }; items.forEach(x => { gc[x.grade]++; });
+  const asOf = fileTime ? new Date(fileTime) : new Date();
+  const asOfS = asOf.getFullYear() + '-' + pad2(asOf.getMonth() + 1) + '-' + pad2(asOf.getDate()) + ' ' + pad2(asOf.getHours()) + ':' + pad2(asOf.getMinutes());
+  const report = [{ file: fileName.replace(/^\d{8}_\d{6}_/, ''), grade: `爆品 ${gc['爆品']}／A級 ${gc['A級']}／其他 ${gc['其他']}`, asOf: asOfS,
+    ageDays: Math.floor((Date.now() - asOf.getTime()) / 86400000), rows: recs.length, imported: cnt, stopped, warnings: warn }];
+  const payload = { importedAt: nowStr(true), report, items };
+  await itemsPut(payload);
+  return payload;
+}
+
+// ---- 路由 ----
+const J = (o, status) => ({ status: status || 200, type: 'application/json; charset=utf-8', body: JSON.stringify(o) });
+const notYet = p => fail('這個功能還在搬家中，暫時請用舊的叫貨系統（' + p + '）', 501);
+const ROUTES = [];
+const route = (m, re, fn) => ROUTES.push({ m, re, fn });
+
+route('GET', /^\/api\/state$/, async () => {
+  const [settings, inventory, overrides, M, mapmeta] = await Promise.all([kvGet('settings', DEFAULT_SETTINGS), itemsDoc(), kvGet('overrides', {}), masterAll(), kvGet('mapmeta', {})]);
+  return J({ settings, inventory, overrides, map: { loadedAt: mapmeta.loadedAt || '', files: mapmeta.files || [], map: M.map, loc: M.loc, wh: M.wh, names: M.names }, edits: M.edits });
+});
+route('POST', /^\/api\/settings$/, async (q) => {   // server.ps1:1460
+  const req = q.json; const old = await kvGet('settings', DEFAULT_SETTINGS);
+  for (const day of ['星期一', '星期四']) for (const g of ['爆品', 'A級', '其他']) { const v = Number(req.presets?.[day]?.[g]); if (!(v >= 0 && v <= 20)) fail(`倍率超出範圍：${day} ${g}=${req.presets?.[day]?.[g]}`); }
+  if (!['auto', '星期一', '星期四'].includes(String(req.active))) fail('未知模式：' + req.active);
+  const nd = parseInt(req.newDays); if (!(nd >= 0 && nd <= 365)) fail('新品天數需在 0–365');
+  const ru = 'roundUnit' in req ? parseInt(req.roundUnit) : 10; if (!(ru >= 1 && ru <= 1000)) fail('進位單位需在 1–1000');
+  const mg = 'minGap' in req ? Number(req.minGap) : 5; if (!(mg >= 0 && mg <= 1000)) fail('門檻需在 0–1000');
+  Object.assign(old, { presets: req.presets, active: String(req.active), newDays: nd, roundUnit: ru, minGap: mg });
+  if (req.sourceDir) old.sourceDir = req.sourceDir;
+  await kvPut('settings', old);
+  const p = req.presets;
+  const line = `${nowStr(true)}\t模式=${req.active} 星期一[爆品=${p['星期一']['爆品']} A級=${p['星期一']['A級']} 其他=${p['星期一']['其他']}] 星期四[爆品=${p['星期四']['爆品']} A級=${p['星期四']['A級']} 其他=${p['星期四']['其他']}] 新品天數=${nd} 進位=${ru} 門檻=${mg}　（${q.me.name}）`;
+  const log = await kvGet('settings_log', []); log.push(line); await kvPut('settings_log', log.slice(-500));
+  return J(old);
+});
+route('GET', /^\/api\/history$/, async () => J({ lines: (await kvGet('settings_log', [])).slice(-30) }));
+route('POST', /^\/api\/override$/, async (q) => {   // server.ps1:1477
+  const bc = String(q.json.bc || ''); if (!poKeyOk(bc)) fail('缺少品項條碼');
+  const v = q.json.qty;
+  if (v == null || String(v) === '') await kvField('overrides', bc, undefined);
+  else { const n = parseInt(v); if (!(n >= 0)) fail('叫貨數不可為負'); await kvField('overrides', bc, n); }
+  return J(await kvGet('overrides', {}));
+});
+route('POST', /^\/api\/override\/clear$/, async () => { await kvPut('overrides', {}); return J({}); });
+route('POST', /^\/api\/confirm$/, async (q) => {   // server.ps1:1484（人工確認.csv 只是本機紀錄，網頁版改記在 confirmed）
+  const bc = String(q.json.bc || ''); const M = await masterAll();
+  const e = M.map[bc]; if (!e) fail(`找不到 ${bc} 的建議規格`);
+  const ok = !!q.json.ok; const sh = poShardOf(bc); const at = nowStr();
+  if (ok) {
+    await hotWrite('po_master', sh, [[['map', bc, 'pending'], false], [['map', bc, 'src'], '人工確認']]);
+    await kvField('confirmed', bc, { spec: e.spec, link: e.link, at, by: q.me.user });
+  } else {
+    await kvField('confirmed', bc, { rejected: true, spec: e.spec, at, by: q.me.user });
+    await hotWrite('po_master', sh, [[['map', bc], cp().DELETE]]);
+  }
+  return J({ ok: true, bc, confirmed: ok, note: '' });
+});
+route('POST', /^\/api\/master\/edit$/, async (q) => {   // server.ps1:1655
+  const req = q.json; const bc = String(req.bc || '').trim(); if (!bc) fail('缺少品項條碼'); if (!poKeyOk(bc)) fail('品項條碼不合法');
+  const allowed = ['wh', 'loc', 'link', 'spec', 'seller', 'status', 'note', 'pack', 'host', 'onote', 'err'];
+  const f = req.fields || {};
+  if ('pack' in f && f.pack != null) { const pk = Number(f.pack); if (!/^\s*\d+\s*$/.test(String(f.pack)) || pk < 1 || pk > 10000) fail('一包幾件要填 1 以上的整數'); }
+  const M = await masterAll();
+  const row = {}; Object.entries(M.edits[bc] || {}).forEach(([k, v]) => { if (k !== 'at' && k !== 'by') row[k] = v; });
+  for (const [k, v0] of Object.entries(f)) {
+    if (!allowed.includes(k)) fail('不能修改的欄位：' + k);
+    if (v0 == null) { delete row[k]; continue; }
+    let v = String(v0).trim();
+    if (k === 'link' && v) {
+      const m1 = v.match(/1688\.com\/.*?offer\/(\d{6,})/) || v.match(/[?&]offerId=(\d{6,})/);
+      if (m1) v = `https://detail.1688.com/offer/${m1[1]}.html`;
+      else fail(`連結要填 1688 商品網址（detail.1688.com/offer/…），這個不是：${v}\n微信叫貨、客製化等請把狀態改成「另外下單」，說明寫在備註`);
+    }
+    if (k === 'spec' && v && !/[＋＆](?![^（(【]*[）)】])/.test(v)) {
+      v = v.split(/\s*[;；]\s*/).filter(s => s.trim()).map(s => s.trim().replace(/^([^:：\s]{1,12})\s*[:：]\s*/, '$1: ')).join('; ');
+    }
+    row[k] = v;
+  }
+  const has = Object.keys(row).length > 0;
+  if (has) { row.at = nowStr(); row.by = q.me.user; }
+  await hotWrite('po_master', poShardOf(bc), [[['edits', bc], has ? row : cp().DELETE]]);
+  if (has) delete row.by;
+  return J({ ok: true, bc, row: has ? row : null });
+});
+route('POST', /^\/api\/map\/reload$/, async () => fail('「重讀對照表」要讀桌面上的 Excel，網頁版做不到；母表請直接在「商品母表」頁改', 501));
+route('GET', /^\/api\/files$/, async () => J({ dir: '', files: [] }));
+route('POST', /^\/api\/import$/, async () => fail('網頁版不能直接讀電腦裡的檔案，請按「選擇檔案」上傳', 501));
+route('POST', /^\/api\/upload$/, async (q) => {   // server.ps1:1446
+  const fn = decodeURIComponent(q.headers['x-file-name'] || '').split(/[\\/]/).pop();
+  if (!/\.(xlsx|xls)$/i.test(fn)) fail('請選 Excel 檔（.xlsx）');
+  if (!q.body || typeof q.body.arrayBuffer !== 'function' || q.body.size < 100) fail('檔案沒有完整上傳，請再試一次');
+  const ft = parseInt(q.headers['x-file-time'] || '') || q.body.lastModified || Date.now();
+  const r = await importInventory(q.body, fn, ft);
+  return J({ ok: true, importedAt: r.importedAt, report: r.report, count: r.items.length });
+});
+route('GET', /^\/api\/inv\/stamp$/, async () => { const all = await hotData('po_items'); return J({ importedAt: all.meta && !all.meta.cleared ? all.meta.importedAt : '', auto: null, beat: null }); });
+route('POST', /^\/api\/items\/remove$/, async (q) => {   // server.ps1:1798
+  const del = new Set((q.json.bcs || []).map(String)); if (!del.size) fail('沒有勾選任何品項');
+  const inv = await itemsDoc(); if (!inv) fail('目前沒有匯入的資料');
+  const before = inv.items.length; inv.items = inv.items.filter(x => !del.has(String(x.bc)));
+  await itemsPut(inv);
+  const ov = await kvGet('overrides', {}); let ch = false; del.forEach(b => { if (b in ov) { delete ov[b]; ch = true; } }); if (ch) await kvPut('overrides', ov);
+  return J({ ok: true, removed: before - inv.items.length });
+});
+route('POST', /^\/api\/clearall$/, async () => {   // server.ps1:1808：先備份（po_misc/clear_backup）再清
+  const inv = await itemsDoc(); const ov = await kvGet('overrides', {});
+  const at = nowStr(true);
+  if (inv) await kvPut('clear_backup', { at, items: inv, overrides: ov });
+  await itemsPut(null); await kvPut('overrides', {});
+  return J({ ok: true, backup: inv ? '雲端備份 ' + at : '' });
+});
+route('POST', /^\/api\/restore-last$/, async (q) => {   // server.ps1:1815
+  const b = await kvGet('clear_backup', null); if (!b || !b.items) fail('找不到可以復原的清除備份');
+  const nOv = Object.keys(b.overrides || {}).length;
+  const info = { ok: true, when: String(b.at).slice(5, 16).replace('-', '/'), items: (b.items.items || []).length, overrides: nOv, importedAt: String(b.items.importedAt || '') };
+  if (q.json && q.json.dry) return J(info);
+  const cur = await itemsDoc(); if (cur) await kvPut('restore_prev', { at: nowStr(true), items: cur, overrides: await kvGet('overrides', {}) });
+  await itemsPut(b.items); if (b.overrides) await kvPut('overrides', b.overrides);
+  return J(info);
+});
+route('GET', /^\/api\/orderinfo$/, async () => J(await kvGet('orderinfo', { note: '麥頭請幫我貼在外箱，如需改價，再麻煩幫我改謝謝', wh: {} })));
+route('POST', /^\/api\/orderinfo$/, async (q) => {
+  const whs = {}; Object.entries(q.json.wh || {}).forEach(([k, v]) => { whs[k] = { name: String(v.name || ''), phone: String(v.phone || ''), address: String(v.address || '') }; });
+  const oi = { note: String(q.json.note || ''), wh: whs }; await kvPut('orderinfo', oi); return J(oi);
+});
+route('GET', /^\/api\/quick\/specs$/, async () => {   // server.ps1:1635
+  const lines = await kvGet('orders1688', []); const os = {};
+  for (const l of lines) {
+    const c = l.split('\t'); if (c.length < 10 || !c[2] || !c[6]) continue;
+    const o = (os[c[2]] = os[c[2]] || {}); const d = String(c[9]).slice(0, 10);
+    const e = (o[c[6]] = o[c[6]] || { n: 0, d: '', p: '', t: c[5] }); e.n++; if (d > e.d) { e.d = d; e.p = c[3]; }
+  }
+  const specs = {}, titles = {};
+  for (const [o, m] of Object.entries(os)) { specs[o] = Object.entries(m).sort((a, b) => b[1].n - a[1].n).map(([k, v]) => [k, v.n, v.d, v.p]); titles[o] = String(Object.values(m)[0].t); }
+  return J({ ok: true, specs, titles });
+});
+
+// 叫貨紀錄
+route('GET', /^\/api\/orderlog$/, async () => J((await orderLog()).map(olOut)));
+route('POST', /^\/api\/orderlog\/update$/, async (q) => {   // server.ps1:1707
+  const req = q.json; const ids = new Set((req.ids || []).map(String)); const f = req.fields || {};
+  for (const k of Object.keys(f)) if (!['order1688', 'status', 'note', 'price'].includes(k)) fail('不能修改：' + k);
+  const ol = await orderLog();
+  const fg = !!req.fillGroup && 'order1688' in f;
+  const grp = new Set(); if (fg && f.order1688) ol.forEach(r => { if (ids.has(r.id)) grp.add(r.batch + '|' + r.ono); });
+  const by = {}; let n = 0;
+  for (const r of ol) {
+    const hit = ids.has(r.id); const gHit = !hit && grp.has(r.batch + '|' + r.ono) && !r.order1688;
+    if (!hit && !gHit) continue;
+    const ch = {};
+    for (const [k, v] of Object.entries(f)) { if (gHit && k !== 'order1688') continue; ch[k] = String(v == null ? '' : v).trim(); }
+    const after = Object.assign({}, r, ch);
+    if (f.order1688 && after.status === '已產生下單檔' && !('status' in f)) ch.status = '已下單';
+    if ('order1688' in f) ch.matched = after.order1688 ? '手動' : '';
+    (by[r._doc] = by[r._doc] || []).push(...Object.entries(ch).map(([k, v]) => [['rows', r.id, k], v]));
+    n++;
+  }
+  await olWrite(by);
+  return J({ ok: true, updated: n });
+});
+route('POST', /^\/api\/orderlog\/delete$/, async (q) => {
+  const ids = new Set((q.json.ids || []).map(String)); const by = {}; let n = 0;
+  for (const r of await orderLog()) if (ids.has(r.id)) { (by[r._doc] = by[r._doc] || []).push([['rows', r.id], cp().DELETE]); n++; }
+  await olWrite(by);
+  return J({ ok: true, removed: n });
+});
+route('POST', /^\/api\/orderlog\/addorder$/, async (q) => {   // server.ps1:1681
+  const x = {}; for (const k of ['bc', 'name', 'qty', 'wh', 'link', 'seller', 'spec', 'order1688']) x[k] = q.json[k] == null ? '' : String(q.json[k]);
+  const on = x.order1688.replace(/\s+/g, '');
+  if (!x.bc || !on) fail('要有品項條碼和訂單號');
+  if (/^\d+$/.test(on) && !/^\d{10,25}$/.test(on)) fail('1688 訂單號通常是 19 位數字，請再確認一下');
+  if (on.length > 25) fail('訂單號太長了');
+  const d = new Date(); const bid = '手動填單_' + ymd(d);
+  const id = '手動填單_' + ymd(d) + '_' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds()) + '_' + String(d.getMilliseconds()).padStart(3, '0') + '_' + x.bc;
+  const om = x.link.match(/offer\/(\d+)/); const qn = parseInt(x.qty) || 0;
+  await olAdd(bid, nowStr(), [{ id, batch: bid, at: nowStr(), ono: '手動填單', wh: x.wh, bc: x.bc, name: x.name, pcs: qn, pack: 1, qty: qn, spec: x.spec, offer: om ? om[1] : '',
+    seller: x.seller, order1688: on, price: '', status: '已下單', note: '叫貨頁手動填單號', matched: '手動', by: q.me.user }]);
+  return J({ ok: true, id });
+});
+route('POST', /^\/api\/orderlog\/manual$/, async (q) => {   // server.ps1:1697
+  const d = new Date(); const at = nowStr(); const bid = '另外下單_' + ymd(d) + '_' + pad2(d.getHours()) + pad2(d.getMinutes());
+  const add = []; let i = 0;
+  for (const x of q.json.rows || []) {
+    if (!x.bc || !(parseInt(x.qty) > 0)) continue; i++;
+    const om = String(x.link || '').match(/offer\/(\d+)/);
+    add.push({ id: `${bid}-${i}`, batch: bid, at, ono: '另外下單', wh: String(x.wh || ''), bc: String(x.bc), name: String(x.name || ''), pcs: parseInt(x.qty), pack: 1, qty: parseInt(x.qty),
+      spec: '', offer: om ? om[1] : '', seller: String(x.seller || ''), order1688: '', price: '', status: '已產生下單檔', note: '另外下單' + (x.note ? '：' + x.note : ''), matched: '', by: q.me.user });
+  }
+  await olAdd(bid, at, add);
+  return J({ ok: true, added: i, batch: bid });
+});
+
+// 叫貨單
+route('GET', /^\/api\/sheets$/, async () => J({ ok: true, sheets: Object.values(await kvGet('sheets_index', {})).sort((a, b) => String(b.id).localeCompare(String(a.id))) }));
+route('GET', /^\/api\/sheets\/([0-9_]+)$/, async (q, m) => { const s = await kvGet('sheet_' + m[1], null); if (!s) fail('找不到這張叫貨單'); return J(s); });
+route('POST', /^\/api\/sheets\/rename$/, async (q) => {
+  const sid = String(q.json.id || ''); if (!/^[0-9_]+$/.test(sid)) fail('叫貨單編號不對');
+  const nm = String(q.json.title || '').trim(); if (!nm) fail('名稱不能空白'); if (nm.length > 60) fail('名稱太長（最多 60 字）');
+  const s = await kvGet('sheet_' + sid, null); if (!s) fail('找不到這張叫貨單');
+  s.title = nm; s.named = true; await kvPut('sheet_' + sid, s); await kvField('sheets_index', sid, poSheetSummary(s));
+  return J({ ok: true, id: sid, title: nm });
+});
+route('POST', /^\/api\/sheets\/build$/, async (q) => { const sv = await saveSheet(String(q.json.bo || '')); if (!sv) fail('這個後台單號沒有叫貨紀錄'); return J({ ok: true, id: sv.id, count: sv.count }); });
+
+// 帳號：網頁版用儀表板的帳號，叫貨系統不再自己管帳號
+route('GET', /^\/api\/me$/, async (q) => J({ user: q.me.user, name: q.me.name, perms: q.me.perms, local: false, admin: hasPerm(q.me, 'admin'), hasUsers: true,
+  dashboard: true, defs: Object.entries(PERM_DEFS).map(([k, t]) => ({ k, t })) }));
+route('GET', /^\/api\/users$/, async () => J({ users: [] }));
+route(/^POST$/, /^\/api\/(users\/save|users\/delete|me\/password)$/, async () => fail('帳號、密碼請到儀表板的「帳號管理」改', 501));
+route('GET', /^\/api\/activity$/, async () => J({ lines: [] }));
+
+// 1688 規格檢查結果、新規格提醒（寫入端是書籤，P4 才搬）
+route('GET', /^\/api\/check\/results$/, async () => J(await kvGet('offercheck', {})));
+route('GET', /^\/api\/check\/newspecs$/, async () => J({ list: (await kvGet('offer_newspecs', [])).filter(x => !x.ack) }));
+route('GET', /^\/api\/check\/todo$/, async () => {
+  const t = await kvGet('check_todo', null); if (!t) return J({ items: [] });
+  const res = await kvGet('offercheck', {});
+  const left = (t.items || []).filter(x => !(res[x.offer] && String(res[x.offer].at) >= String(t.at)));
+  return J({ at: t.at, mode: t.mode, total: (t.items || []).length, items: left });
+});
+route('POST', /^\/api\/check\/todo$/, async (q) => { await kvPut('check_todo', { at: nowStr(), mode: String(q.json.mode || ''), items: q.json.items || [] }); return J({ ok: true, n: (q.json.items || []).length }); });
+route('POST', /^\/api\/check\/ack$/, async (q) => {
+  const ids = new Set((q.json.ids || []).map(String)); const l = await kvGet('offer_newspecs', []);
+  l.forEach(x => { if (ids.has(String(x.id))) x.ack = true; }); await kvPut('offer_newspecs', l); return J({ ok: true });
+});
+
+// 其他頁先給空資料（P5 才搬），畫面不會壞
+route('GET', /^\/api\/bmver$/, async () => J({}));
+route('GET', /^\/api\/newpick$/, async () => { const np = await kvGet('newpicks', {}); return J({ settings: np.settings || {}, items: np.items || [], have: [] }); });
+route('GET', /^\/api\/zhixia\/status$/, async () => J({ keySet: false, used: 0, limit: 1000, month: '', last: '', toolsAt: '', tools: [] }));
+route('GET', /^\/api\/zhixia\/(daily|shops|stockmkt)$/, async () => J({ ok: true, status: null, reco: null, data: { shops: [], kw: {}, data: {} } }));
+route('GET', /^\/api\/stockalert$/, async () => J({ ok: true, file: '', updated: '', total: 0, count: 0, soldOut: 0, alerts: [], reason: '庫存警示還在搬家中，暫時請用舊的叫貨系統' }));
+route('GET', /^\/api\/stockalert\/refresh$/, async () => J({ state: 'none' }));
+route('GET', /^\/api\/auto$/, async () => J({ settings: {}, date: '', today: '', dates: [], stat: null, picks: [], beat: null, suggest: [], diag: [] }));
+route('GET', /^\/api\/orderfiles$/, async () => J({ batch: '', files: [] }));
+
+export async function poApi(req) {
+  const method = String(req.method || 'GET').toUpperCase(); const path = String(req.path || '');
+  try {
+    const me = poMe(); if (!me) fail('請先登入儀表板', 401);
+    const need = needPerm(method, path);
+    if (method === 'POST' && me.ro) fail('唯讀帳號不能修改叫貨資料', 403);
+    if (need && !hasPerm(me, need)) fail(`你沒有「${PERM_DEFS[need]}」的權限，請找管理員開通`, 403);
+    const r = ROUTES.find(x => (x.m instanceof RegExp ? x.m.test(method) : x.m === method) && x.re.test(path));
+    if (!r) return notYet(method + ' ' + path);
+    let json = {};
+    if (method === 'POST' && typeof req.body === 'string' && req.body.trim().startsWith('{')) json = JSON.parse(req.body);
+    return await r.fn({ method, path, query: req.query || '', headers: req.headers || {}, body: req.body, json, me }, path.match(r.re));
+  } catch (e) {
+    if (!(e instanceof PoErr)) console.error('[叫貨] ' + method + ' ' + path, e);
+    return J({ error: e.message || String(e) }, e.status || 500);
+  }
+}
+
+Object.assign(window, { __poApi: poApi, __poBuildFromOld: poBuildFromOld, __poImportOld: poImportOld, __poReadMaster: poReadMaster, __poReadKv: poReadKv, __poShardOf: poShardOf });

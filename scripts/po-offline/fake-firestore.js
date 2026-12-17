@@ -4,17 +4,25 @@
  * 只實作 firebase.js 用到的那幾支 API。
  */
 const SS_KEY = '__po_fakefs_v1';
-const store = new Map();   // path → data（深拷貝）
+// 每把 key 記版本號：訂閱只比版本（不再每次把整個 collection 轉成字串比對，資料大時會吃光記憶體）
+const ver = new Map(); let gver = 0;
+class VMap extends Map {
+  set(k, v) { ver.set(k, ++gver); return super.set(k, v); }
+  delete(k) { ver.set(k, ++gver); return super.delete(k); }
+  clear() { for (const k of this.keys()) ver.set(k, ++gver); return super.clear(); }
+}
+const store = new VMap();   // path → data（深拷貝）
 try {
   const raw = sessionStorage.getItem(SS_KEY);
   if (raw) for (const [k, v] of Object.entries(JSON.parse(raw))) store.set(k, v);
 } catch (e) { console.warn('[假 Firestore] 讀 sessionStorage 失敗', e); }
-let saveTimer = null;
+let saveTimer = null, persistOff = false;
 function persist() {
+  if (persistOff) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try { sessionStorage.setItem(SS_KEY, JSON.stringify(Object.fromEntries(store))); }
-    catch (e) { console.warn('[假 Firestore] sessionStorage 存不下（只留記憶體）', e.message); }
+    catch (e) { persistOff = true; try { sessionStorage.removeItem(SS_KEY); } catch (e2) {} console.warn('[假 Firestore] sessionStorage 存不下（之後只留記憶體）', e.message); }
   }, 200);
 }
 
@@ -73,12 +81,12 @@ export function query(col, ...cons) { return { type: 'query', col, cons, path: c
 
 function docSnap(ref) {
   const has = store.has(ref.path);
-  const data = has ? revive(clone(store.get(ref.path))) : undefined;
+  let data; const getData = () => (data === undefined && has ? (data = revive(clone(store.get(ref.path)))) : data);
   return {
     id: ref.id, ref, metadata: { fromCache: false, hasPendingWrites: false },
     exists: () => has,
     data: () => (has ? revive(clone(store.get(ref.path))) : undefined),
-    get: f => { if (!has) return undefined; const segs = f instanceof FieldPath ? f.segs : String(f).split('.'); let v = data; for (const s of segs) { if (v == null) return undefined; v = v[s]; } return v; },
+    get: f => { if (!has) return undefined; const segs = f instanceof FieldPath ? f.segs : String(f).split('.'); let v = getData(); for (const s of segs) { if (v == null) return undefined; v = v[s]; } return v; },
   };
 }
 function colDocs(colPath) {
@@ -208,9 +216,11 @@ export function onSnapshot(target, a, b, c) {
   const l = {
     fire() {
       try {
-        const snap = isDoc ? docSnap(target) : querySnap(target);
-        const sig = JSON.stringify(isDoc ? (store.get(target.path) ?? null) : snap.docs.map(d => [d.id, store.get(d.ref.path)]));
+        let sig;
+        if (isDoc) sig = (store.has(target.path) ? 1 : 0) + ':' + (ver.get(target.path) || 0);
+        else { const col = target.type === 'query' ? target.col : target; const cons = target.type === 'query' ? target.cons : []; sig = colDocs(col.path).filter(p => matches(p, cons)).map(p => p + ':' + (ver.get(p) || 0)).join(','); }
         if (sig === last) return; last = sig;
+        const snap = isDoc ? docSnap(target) : querySnap(target);
         next && next(snap);
       } catch (e) { console.error('[假 Firestore] 訂閱回呼出錯', e); err && err(e); }
     },

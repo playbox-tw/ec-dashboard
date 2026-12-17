@@ -48,7 +48,13 @@ while ($listener.IsListening) {
     if ([string]::IsNullOrEmpty($rel)) { $rel = 'index.html' }
     if ($rel.StartsWith('__po_data/')) {
       $name = $rel.Substring(10)
-      if (-not $DataDir -or $name -notmatch '^[A-Za-z0-9_.-]+$') { $resp.StatusCode = 404; continue }
+      if ($DataDir -and $name -eq 'sheets.list') {
+        $names = @(Get-ChildItem -LiteralPath (Join-Path $DataDir 'sheets') -Filter '*.json' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+        $bytes = $utf8.GetBytes(($names -join "`n"))
+        $resp.ContentType = 'text/plain; charset=utf-8'; $resp.Headers['Cache-Control'] = 'no-store'
+        $resp.ContentLength64 = $bytes.LongLength; $resp.OutputStream.Write($bytes, 0, $bytes.Length); continue
+      }
+      if (-not $DataDir -or $name -notmatch '^(sheets/)?[A-Za-z0-9_.-]+$') { $resp.StatusCode = 404; continue }
       $f = Join-Path $DataDir $name
       if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { $resp.StatusCode = 404; continue }
       $bytes = [IO.File]::ReadAllBytes($f)

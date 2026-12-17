@@ -3505,3 +3505,23 @@ Object.assign(App, {
     });
   },
 });
+
+// ===== 採購 → 叫貨（route office-d2-order；2026-12 從本機叫貨系統搬來，docs/plan-purchase-order.md）=====
+//   整個舊畫面放在同網址的 iframe（purchase/app.html），CSS/JS 跟儀表板完全隔開；資料由 purchase/bridge.js 轉給 js/purchase.js 的 __poApi。
+//   ⚠ iframe 每次 render 都會重開（畫面狀態會清掉），所以這個 route 刻意不在 CLOUD_RENDER_ROUTES。
+Object.assign(App, {
+  viewPurchase() {
+    let ver = '';
+    try { ver = (document.querySelector('meta[name="app-version"]') || {}).content || ''; } catch (e) {}
+    return `<div class="po-frame-wrap" style="margin:-8px -8px 0;height:calc(100vh - 24px);display:flex;flex-direction:column">
+      <div class="po-frame-loading" style="padding:8px 12px;color:#64748b;font-size:13px">叫貨系統載入中…</div>
+      <iframe id="po-frame" src="purchase/app.html?v=${escapeHtml(ver)}" title="叫貨系統" style="flex:1;width:100%;border:0;background:#fff"></iframe>
+    </div>`;
+  },
+  bindPurchase() {
+    const f = document.getElementById('po-frame');
+    const tip = document.querySelector('.po-frame-loading');
+    try { window.__ensurePurchase().catch(() => { if (tip) tip.textContent = '叫貨系統載入失敗，請重新整理頁面'; }); } catch (e) {}
+    if (f) f.addEventListener('load', () => { if (tip) tip.remove(); });
+  },
+});
