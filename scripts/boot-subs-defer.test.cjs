@@ -1,5 +1,5 @@
 // 開站加速第二包（2026-11-26）：node scripts/boot-subs-defer.test.cjs
-//   1. 靜態：firebase.js 開站的 23 份訂閱都包在 __bootDefer 裡、沒有漏網的直接訂閱；new Event( 剛好一行；__cloud 物件 36（2026-12-03 酷澎買斷 +1）；
+//   1. 靜態：firebase.js 開站的 23 份訂閱都包在 __bootDefer 裡、沒有漏網的直接訂閱；new Event( 剛好一行；__cloud 物件 37（2026-12-17 叫貨 __cloudPurchase +1）；
 //      貼入點（new Event( 那行）之後沒有 window.__cloud… =；新名字都不以 __cloud 開頭。
 //   2. 靜態：app.js 發 mainFirstSnapshot／cloudSetupFailed、__ensureProfit 等到齊；profit.js W1～W4 開頭都接 _profitDocBlocked。
 //   3. vm：firebase.js 的啟動區塊（三條觸發只跑一次、慢速模擬、到齊判斷、__bootSubsWhenReady 到齊／逾時）。
@@ -16,7 +16,7 @@ const lines = fb.split('\n');
 const markIdx = lines.findIndex(l => /new Event\(/.test(l));
 ok(lines.filter(l => /new Event\(/.test(l)).length === 1, 'new Event( 剛好一行（ec-offline-on 的貼入點）');
 ok(/window\.dispatchEvent\(new Event\('cloudStoreReady'\)\)/.test(lines[markIdx]), '那一行就是 cloudStoreReady');
-ok((fb.match(/^\s*(window\.)?__cloud[A-Za-z0-9_]*\s*=/gm) || []).length === 36, '__cloud 物件是 36 個（2026-12-03 酷澎買斷 __cloudCoupangBuyout +1）');
+ok((fb.match(/^\s*(window\.)?__cloud[A-Za-z0-9_]*\s*=/gm) || []).length === 37, '__cloud 物件是 37 個（2026-12-17 叫貨 __cloudPurchase +1）');
 ok(!lines.slice(markIdx + 1).some(l => /window\.__cloud\w*\s*=/.test(l)), '貼入點之後沒有 window.__cloud… =');
 ok(/^import \{ initializeApp \} from 'https:\/\/www\.gstatic\.com\/firebasejs\/10\.13\.2\/firebase-app\.js'/m.test(fb), '第 2 行 import 沒動');
 const arr = (name) => { const m = new RegExp('const ' + name + ' = (\\[[^\\]]*\\]);').exec(fb); if (!m) throw new Error('找不到 ' + name); return JSON.parse(m[1].replace(/'/g, '"')); };

@@ -51,7 +51,7 @@ ok(P.insDocCapCheckAll(null, () => null, 0.95).results.length === 0, '沒有東�
   ok(before - after === (1 + 1) + (6 + 1) + 8, '換掉欄位後大小跟著變（差 ' + (before - after) + '）');
   ok(doc['ec.insight_好麻吉_perf'].byShopeeId['1'], '不改到原本的資料'); }
 ok(/window\.__insightDocMeasure = \(shop, key, value\) => \{[\s\S]{0,400}capDocSnaps\.insight\[shop\][\s\S]{0,400}profitDocMeasure\(data, 'app\/insight_' \+ shop\)/.test(fb), 'firebase.js 有量測函式、用既有快照');
-ok(!/__cloudInsightDocMeasure/.test(fb) && (fb.match(/^\s*(window\.)?__cloud[A-Za-z0-9_]*\s*=/gm) || []).length === 36, '洞察表這塊沒有新增 __cloud 物件（總數 36：2026-12-03 酷澎買斷 +1）');
+ok(!/__cloudInsightDocMeasure/.test(fb) && (fb.match(/^\s*(window\.)?__cloud[A-Za-z0-9_]*\s*=/gm) || []).length === 37, '洞察表這塊沒有新增 __cloud 物件（總數 37：2026-12-17 叫貨 __cloudPurchase +1）');
 { const body = between(fb, 'window.__insightDocMeasure = (shop, key, value) => {', "limit: PROFIT_DOC_LIMIT_BYTES };\n    };");
   ok(!/getDoc|onSnapshot|updateDoc|setDoc|runTransaction|writeBatch/.test(body), '量測函式不讀不寫'); }
 
