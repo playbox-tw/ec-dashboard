@@ -653,7 +653,6 @@ route('POST', /^\/api\/upload$/, async (q) => {   // server.ps1:1446
   const r = await importInventory(q.body, fn, ft);
   return J({ ok: true, importedAt: r.importedAt, report: r.report, count: r.items.length });
 });
-route('GET', /^\/api\/inv\/stamp$/, async () => { const all = await hotData('po_items'); return J({ importedAt: all.meta && !all.meta.cleared ? all.meta.importedAt : '', auto: null, beat: null }); });
 route('POST', /^\/api\/items\/remove$/, async (q) => {   // server.ps1:1798
   const del = new Set((q.json.bcs || []).map(String)); if (!del.size) fail('沒有勾選任何品項');
   const inv = await itemsDoc(); if (!inv) fail('目前沒有匯入的資料');
@@ -1174,7 +1173,12 @@ route('POST', /^\/api\/marks\/png\/(\d{10,})$/, async (q, m) => {
   return J({ ok: true });
 });
 route('GET', /^\/api\/marks\/png\/(\d{10,})$/, async (q, m) => {
-  const f = await kvGet('mark_' + m[1], null); if (!f || !f.b64) fail('雲端找不到這張麥頭（倉儲後台書籤下載麥頭時會存一份上來）', 404);
+  const f = await kvGet('mark_' + m[1], null);
+  if (!f || !f.b64) {   // 雲端沒有（倉儲後台書籤沒抓到）→ 小幫手開著的話，拿這台電腦下載資料夾裡的
+    let r = null; try { r = await helperFetch('/h/marks/png/' + m[1]); } catch (e) { }
+    if (r && r.ok) return { status: 200, type: 'image/png', body: await r.arrayBuffer() };
+    fail('雲端找不到這張麥頭（倉儲後台書籤下載麥頭時會存一份上來）' + (r ? '，這台電腦的下載資料夾也沒有' : '；也可以打開叫貨小幫手，從下載資料夾拿'), 404);
+  }
   const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
   return { status: 200, type: 'image/png', body: u.buffer };
 });
@@ -1208,7 +1212,7 @@ route('POST', /^\/api\/check\/result$/, async (q) => {
  * 所以書籤先 window.open 一個小的儀表板視窗（登入跟主視窗共用），用 postMessage 把 /api 要求送過來，這裡照叫貨頁同一支 poApi 處理再回傳。
  * 只收下面這幾個網站送來的訊息；回覆只送回原來那個視窗（e.source、e.origin）。
  */
-export const PO_BMV = { ord: 3, bo: 8, us: 2, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 purchase/app.html 的 BMV 一樣（書籤內容改了兩邊一起 +1）
+export const PO_BMV = { ord: 3, bo: 8, us: 3, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 purchase/app.html 的 BMV 一樣（書籤內容改了兩邊一起 +1）
 const RELAY_ORIGINS = [/^https:\/\/([a-z0-9-]+\.)*1688\.com$/, /^https:\/\/playbox-admin-playbox-a-s-projects\.vercel\.app$/, /^https:\/\/ec\.mallbic\.com$/];
 const relayOriginOk = o => RELAY_ORIGINS.some(re => re.test(o)) || (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
 let relayOn = false;
@@ -1240,13 +1244,243 @@ export function poRelayStart() {
   });
 }
 
-// 其他頁先給空資料（P5 才搬），畫面不會壞
+/* ---------- 倉儲後台母表比對（舊 tools/bo_compare.ps1＋server.ps1 Import-Map 裡倉儲後台那幾段；P5 改在網頁算） ----------
+ * 📤 傳到倉儲後台書籤讀後台母表（只讀）→ POST /api/backoffice/master → 比對：
+ *   補 1688 連結（叫貨系統沒有對照的品 → 待確認建議，src＝倉儲後台）、補儲位（在售、沒儲位的）、
+ *   連結相同＋訂單下過這個規格＋樣式尺寸對得上 → 待確認轉確定（src＝自動確定）、列出連結不同的。
+ * 純函式 poBoCompare 照 bo_compare.ps1 逐段翻（PowerShell 的雜湊表不分大小寫：條碼、規格的查表這裡也不分）。
+ * 跟舊版的差別：舊版還會讀本機「1688對照_自動確定.csv」只為了不重複列；這裡改看母表裡已經是「自動確定」的。
+ */
+export function poBoCompare(products, d, t2s) {
+  const Simp = s => { if (!s) return ''; return Array.from(String(s), c => t2s.get(c) || c).join('').toLowerCase().replace(/號/g, '号').replace(/[橘桔]/g, '橙'); };
+  const lc = o => { const m = new Map(); for (const [k, v] of Object.entries(o || {})) { const q = k.toLowerCase(); if (!m.has(q)) m.set(q, v); } return m; };
+  const map = lc(d.map), names = lc(d.names), whMap = lc(d.wh), locMap = lc(d.loc), edits = lc(d.edits);
+  const stock = new Map(); for (const r of d.items || []) stock.set(String(r.bc).toLowerCase(), r);
+  const byOrder = new Map(), skuOf = new Map();
+  for (const l of d.orders1688 || []) {
+    const c = String(l).split('\t'); if (c.length < 10 || !c[2]) continue;
+    if (!byOrder.has(c[0])) byOrder.set(c[0], []); byOrder.get(c[0]).push({ offer: c[2], sku: c[6], title: c[5] });
+    if (!skuOf.has(c[2])) skuOf.set(c[2], new Map()); const sk = skuOf.get(c[2]); const kq = String(c[6] == null ? '' : c[6]).toLowerCase(); if (!sk.has(kq)) sk.set(kq, c[6]);
+  }
+  const crit = '0123456789一二三四五六七八九十单双大中小高低长短男女儿童';
+  const SpecFits = (spec, style, size) => {
+    const sp2 = Simp(spec).replace(/\s/g, ''); if (!sp2) return false;
+    const parts = [String(style == null ? '' : style), String(size == null ? '' : size)].flatMap(x => x.split(/[\s/／,，]+/))
+      .map(x => Simp(x).replace(/[()（）\[\]【】]/g, '')).filter(x => x && !['f', '单个', '均码', '一般', '单包'].includes(x));
+    if (!parts.length) return true;
+    for (const pt of parts) {
+      const ch = Array.from(pt).filter(x => x !== '色' && x !== '款' && x !== '.' && x !== '*'); if (!ch.length) continue;
+      const h = ch.filter(x => sp2.includes(x)).length; if (h / ch.length < 0.5) return false;
+    }
+    const want = Simp(String(style == null ? '' : style) + String(size == null ? '' : size)).replace(/\s/g, '');
+    for (const x of want) if (crit.includes(x) && !sp2.includes(x)) return false;
+    return true;
+  };
+  const OfferOf = m => { const x = m && String(m.link || '').match(/offer\/(\d+)/i); return x ? x[1] : ''; };
+  const linkOut = [], autoOut = [], conf = [], locOut = []; const stat = {}; const S = k => { stat[k] = 1 + (stat[k] | 0); };
+  const seen = new Set();
+  for (const p of products) {
+    const bc = String(p.barcode == null ? '' : p.barcode).trim(); if (!/^[A-Z]{1,2}\d{1,4}-\d{1,3}$/i.test(bc)) { S('後台條碼格式怪'); continue; }
+    const bk = bc.toLowerCase(); if (seen.has(bk)) continue; seen.add(bk);
+    const inStock = stock.has(bk); const nm = names.get(bk);
+    const style = nm ? nm[1] : String(p.style == null ? '' : p.style), size = nm ? nm[2] : String(p.size == null ? '' : p.size);
+    let ourWh = String(whMap.get(bk) == null ? '' : whMap.get(bk)); const ed = edits.get(bk); if (ed && ed.wh) ourWh = String(ed.wh);
+    const lm = locMap.get(bk); const st = stock.get(bk);
+    if (inStock && p.location && !(lm && lm.st !== '倉儲後台') && !(st && st.loc)) locOut.push({ bc, loc: p.location });
+    if (!ourWh && p.warehouse) { S('補倉庫'); if (inStock) S('補倉庫(在售)'); }
+    const u = String(p.orderUrl == null ? '' : p.orderUrl); let bof = '', how = '', mm;
+    if ((mm = u.match(/offer\/(\d+)/i))) { bof = mm[1]; how = '商品連結'; }
+    else if ((mm = u.match(/orderId=(\d+)/i))) {
+      const lines = byOrder.get(mm[1]) || []; const ofs = [...new Set(lines.map(x => x.offer))].sort();
+      if (ofs.length === 1) { bof = ofs[0]; how = '舊訂單'; }
+      else if (ofs.length > 1) {
+        let best = null, bs = 0; const nt = Simp(String(p.name == null ? '' : p.name).replace(/【[^】]*】/g, '')).replace(/\s/g, '');
+        for (const o of ofs) {
+          const t = Simp(lines.find(x => x.offer === o).title).replace(/\s/g, ''); let h = 0;
+          for (let i = 0; i < nt.length - 1; i++) if (t.includes(nt.substr(i, 2))) h++;
+          const sc = nt.length > 1 ? h / (nt.length - 1) : 0; if (sc > bs) { bs = sc; best = o; }
+        }
+        if (bs >= 0.5) { bof = best; how = '舊訂單(多商品挑標題)'; } else S('後台連結:舊訂單多商品對不出');
+      } else S('後台連結:舊訂單不在三個月內');
+    } else if (u) S('後台連結:其他格式');
+    if (!bof) continue; S('後台有可用連結');
+    let m = map.get(bk); if (m && (m.src === '倉儲後台' || String(m.reason == null ? '' : m.reason).includes('原：倉儲後台'))) m = null;
+    const of = OfferOf(m); const pend = !!(m && m.pending); const sk = skuOf.get(bof);
+    if (!m) {
+      let spec = String(p.spec1688 == null ? '' : p.spec1688);
+      if (!spec && sk && sk.size === 1) spec = [...sk.values()][0];
+      if (!spec && sk) { const fit = [...sk.values()].filter(x => SpecFits(x, style, size)); if (fit.length === 1) spec = fit[0]; }
+      linkOut.push({ bc, link: `https://detail.1688.com/offer/${bof}.html`, spec, note: `倉儲後台母表的下單連結（${how}）` + (spec ? '' : '；規格請自己填') });
+      S('補連結'); if (inStock) S('補連結(在售)');
+    } else if (pend) {
+      if (of === bof) {
+        const ok = m.spec && sk && sk.has(String(m.spec).toLowerCase()) && SpecFits(m.spec, style, size);
+        if (ok) { autoOut.push({ bc, offer: bof, spec: m.spec, name: nm ? nm.join('｜') : '', note: `倉儲後台連結相同＋訂單下過此規格＋樣式尺寸對得上（${m.src}）` }); S('待確認→可轉確定'); if (inStock) S('待確認→可轉確定(在售)'); }
+        else S('待確認:連結同但規格不確定');
+      } else { conf.push({ '品項條碼': bc, '類型': '待確認建議和後台不同', '叫貨系統連結': m.link, '叫貨系統規格': m.spec, '後台連結': `https://detail.1688.com/offer/${bof}.html`, '後台原始連結': u, '在售': inStock }); S('待確認:和後台不同'); }
+    } else {
+      if (of && of !== bof) { conf.push({ '品項條碼': bc, '類型': '已確定但和後台不同', '叫貨系統連結': m.link, '叫貨系統規格': m.spec, '後台連結': `https://detail.1688.com/offer/${bof}.html`, '後台原始連結': u, '在售': inStock }); S('已確定:和後台不同'); }
+      else S('已確定:和後台一致');
+    }
+  }
+  const oldAuto = ((d.boSync && d.boSync.auto) || []).filter(Boolean);
+  const have = new Set(oldAuto.map(x => String(x.bc).toLowerCase()));
+  for (const [k, v] of map) if (v && v.src === '自動確定') have.add(k);   // 代替舊版的 1688對照_自動確定.csv
+  const add = autoOut.filter(x => x.name && !have.has(x.bc.toLowerCase()));
+  const sync = { syncedAt: d.now || '', links: linkOut, locs: locOut, auto: [...oldAuto, ...add], conflicts: conf, stat };
+  return { sync, add, stat };
+}
+// 把比對結果套進母表（照 Import-Map：補連結只補「沒有對照或原本就是倉儲後台建議」的、按過「不對」的同規格不補；自動確定只動待確認、連結規格一模一樣的；儲位只補沒有的）
+export function poBoApply(sync, d) {
+  const pairsByShard = {}; const put = (bc, path, v) => { (pairsByShard[poShardOf(bc)] = pairsByShard[poShardOf(bc)] || []).push([path, v]); };
+  const conf = d.confirmed || {}; const map = Object.assign({}, d.map); const n = { link: 0, auto: 0, loc: 0 };
+  const rejSame = (bc, spec) => conf[bc] && conf[bc].rejected && conf[bc].spec === spec;
+  for (const r of sync.links) {
+    const cur = map[r.bc]; if (!/offer\/\d+/.test(r.link)) continue;
+    if (cur && !(cur.src === '倉儲後台' && cur.pending)) continue;
+    if (rejSame(r.bc, r.spec)) continue;
+    const e = { link: r.link, spec: r.spec, title: '', seller: '', ww: '', price: '', src: '倉儲後台', pending: true, reason: String(r.note || ''), alt: '' };
+    if (!cur || JSON.stringify(cur) !== JSON.stringify(e)) { put(r.bc, ['map', r.bc], e); n.link++; }
+    map[r.bc] = e;
+  }
+  for (const r of sync.auto) {
+    const cur = map[r.bc]; if (!cur || !cur.pending) continue;
+    if (conf[r.bc] && conf[r.bc].rejected) continue;
+    if (cur.spec !== r.spec || !new RegExp('offer/' + r.offer + '\\b').test(String(cur.link || ''))) continue;
+    const e = Object.assign({}, cur, { pending: false, reason: `自動確定（原：${cur.src}）：${r.note || ''}`, src: '自動確定' });
+    put(r.bc, ['map', r.bc], e); map[r.bc] = e; n.auto++;
+  }
+  for (const r of sync.locs) {
+    const cur = (d.loc || {})[r.bc];
+    if (cur && cur.st !== '倉儲後台') continue;
+    if (cur && cur.loc === r.loc) continue;
+    put(r.bc, ['loc', r.bc], { loc: r.loc, st: '倉儲後台' }); n.loc++;
+  }
+  return { pairsByShard, n };
+}
+route('POST', /^\/api\/backoffice\/master$/, async (q) => {
+  const pr = (q.json && q.json.products) || []; if (!Array.isArray(pr) || pr.length < 100) fail('後台母表資料太少，沒有更新');
+  const [t2s, M, inv, orders1688, boSync, confirmed] = await Promise.all([t2sLoad(), masterAll(), itemsDoc(), kvGet('orders1688', []), kvGet('bo_sync', null), kvGet('confirmed', {})]);
+  const now = nowStr();
+  const r = poBoCompare(pr, { map: M.map, names: M.names, wh: M.wh, loc: M.loc, edits: M.edits, items: inv ? inv.items : [], orders1688, boSync, now }, t2s);
+  await kvPut('backoffice_master', { syncedAt: now, products: pr });
+  await kvPut('bo_sync', r.sync);
+  const ap = poBoApply(r.sync, { map: M.map, loc: M.loc, confirmed });
+  for (const [sh, pairs] of Object.entries(ap.pairsByShard)) for (let i = 0; i < pairs.length; i += 400) await hotWrite('po_master', sh, pairs.slice(i, i + 400));
+  const s = r.stat;
+  const msg = `後台母表 ${pr.length} 筆已同步：新轉確定 ${ap.n.auto} 筆、新連結建議 ${s['補連結'] | 0} 筆、連結和後台不同 ${(s['待確認:和後台不同'] | 0) + (s['已確定:和後台不同'] | 0)} 筆`;
+  try { const h = await kvGet('master_history', []); h.push(now + '\t' + msg); await kvPut('master_history', h.slice(-500)); } catch (e) { }
+  const detail = [`新增自動確定=${r.add.length}`, `補儲位=${r.sync.locs.length}`, `在系統品項=${inv ? inv.items.length : 0}`, ...Object.entries(s).map(([k, v]) => `${k}=${v}`)];
+  return J({ ok: true, msg, detail, applied: ap.n });
+});
+
+/* ---------- 叫貨小幫手（P5，tools/po-helper/po-helper.ps1，跑在使用者電腦 localhost:8081） ----------
+ * 儀表板是公開的，知蝦／莫筆克金鑰與電腦裡的檔案不能放上來，所以這幾個功能交給小幫手：
+ *   知蝦（/h/zhixia/*）、庫存警示（/h/stockalert*）、下載資料夾的 uSale 商品列表（/h/usale/*）、麥頭圖（/h/marks/png/*）。
+ * 知蝦每日推薦、庫存警示、追蹤的店、庫存行情：小幫手讀到就存一份上雲端（內容有變才寫），小幫手沒開時顯示雲端那份＋提示。
+ * 新品選品（/api/zhixia/newpick 等）還留在舊叫貨系統。
+ */
+export const PO_HELPER = 'http://localhost:8081';
+const HELPER_DOWN = '這個功能要先打開「叫貨小幫手」（雙擊 ec-dashboard\\tools\\po-helper\\啟動叫貨小幫手.cmd，視窗開著就好）';
+async function helperFetch(path, opt) {
+  const o = opt || {}; const c = new AbortController(); const t = setTimeout(() => c.abort(), o.timeout || 20000);
+  try {
+    return await fetch(PO_HELPER + path, { method: o.method || 'GET', cache: 'no-store', signal: c.signal,
+      headers: o.body != null ? { 'Content-Type': 'text/plain' } : undefined, body: o.body != null ? JSON.stringify(o.body) : undefined });
+  } catch (e) { throw new PoErr(HELPER_DOWN, 503); } finally { clearTimeout(t); }
+}
+async function helperJson(path, opt) {
+  const r = await helperFetch(path, opt); let j = null; try { j = await r.json(); } catch (e) { }
+  if (!r.ok) fail((j && j.error) || ('叫貨小幫手回應失敗（' + r.status + '）'), r.status >= 500 ? 502 : r.status);
+  return j;
+}
+// 讀小幫手，成功就把結果存一份雲端（內容不同才寫）；小幫手沒開就回雲端那份（off＝小幫手沒開）
+async function helperCached(key, path, pick) {
+  try {
+    const j = await helperJson(path, { timeout: 120000 });
+    const keep = pick ? pick(j) : j;
+    try { const old = await kvGet(key, null); if (JSON.stringify(old && old.v) !== JSON.stringify(keep)) await kvPut(key, { at: nowStr(), v: keep }); } catch (e) { console.warn('[叫貨小幫手] 雲端備份寫不進去', key, e); }
+    return { j, off: false };
+  } catch (e) {
+    if (!(e instanceof PoErr) || e.status !== 503) throw e;
+    const c = await kvGet(key, null); return { j: c ? c.v : null, off: true, at: c ? c.at : '' };
+  }
+}
+const ZX_PASS = /^\/api\/zhixia\/(tools|call|cats|rank|shop\/search|shop\/add|shop\/remove|shop\/items|stockmkt|stockkw|daily\/run)$/;
+route('GET', /^\/api\/zhixia\/status$/, async () => J(await helperJson('/h/zhixia/status')));
+route('POST', ZX_PASS, async (q) => J(await helperJson(q.path.replace('/api/', '/h/'), { method: 'POST', body: q.json || {}, timeout: 600000 })));
+route('POST', /^\/api\/zhixia\/newpick$/, async () => fail('新品選品還在舊的叫貨系統，請到舊系統查', 501));
+route('GET', /^\/api\/zhixia\/daily$/, async () => {
+  const r = await helperCached('zhixia_daily_cache', '/h/zhixia/daily', j => ({ status: j.status, reco: j.reco }));
+  if (!r.j) fail(HELPER_DOWN, 503);
+  const out = { ok: true, status: r.j.status, reco: r.j.reco };
+  if (r.off && out.status) out.status = Object.assign({}, out.status, { offline: `叫貨小幫手沒開，顯示雲端備份（${r.at}）` });
+  return J(out);
+});
+route('GET', /^\/api\/zhixia\/(shops|stockmkt)$/, async (q, m) => {
+  const r = await helperCached('zhixia_' + m[1] + '_cache', '/h/zhixia/' + m[1], j => j.data);
+  if (!r.j) fail(HELPER_DOWN, 503);
+  return J({ ok: true, data: r.j, offline: r.off });
+});
+route('GET', /^\/api\/stockalert$/, async () => {
+  const r = await helperCached('stockalert_cache', '/h/stockalert');
+  if (!r.j) return J({ ok: true, file: '', updated: '', total: 0, count: 0, soldOut: 0, alerts: [], reason: HELPER_DOWN });
+  return J(r.off ? Object.assign({}, r.j, { offline: true, note: `叫貨小幫手沒開，顯示雲端備份（${r.at}）` }) : r.j);
+});
+route('GET', /^\/api\/stockalert\/refresh$/, async () => {
+  try { return J(await helperJson('/h/stockalert/refresh')); }
+  catch (e) { if (e instanceof PoErr && e.status === 503) return J({ state: 'none' }); throw e; }
+});
+route('POST', /^\/api\/stockalert\/refresh$/, async () => J(await helperJson('/h/stockalert/refresh', { method: 'POST', body: {} })));
+
+/* ---------- uSale 自動匯入（照 server.ps1 Auto-Import）：叫貨頁每分鐘問一次 /api/inv/stamp 時順便看小幫手的下載資料夾 ----------
+ * 下載資料夾最新的「各倉_商品列表」比目前的商品列表新、而且 15 秒內沒在變 → 從小幫手拿檔案 → 照「選擇檔案」同一支 importInventory 匯入。
+ * 結果記在 po_misc/auto_import（舊系統 data/auto_import.json 同形狀＋by）；同一個檔案失敗過就不再試（重新整理才會再試）。
+ */
+let autoBusy = null, autoChk = 0, autoDone = '', autoFail = '';
+async function autoImportTick(me) {
+  if (autoBusy) return autoBusy;
+  if (Date.now() - autoChk < 30000) return; autoChk = Date.now();
+  autoBusy = (async () => {
+    let lt; try { lt = await helperJson('/h/usale/latest'); } catch (e) { return; }   // 小幫手沒開：不自動匯入
+    const f = lt && lt.file; if (!f || f.name === autoFail) return;
+    const key = f.name + '|' + f.mtime; if (key === autoDone) return;
+    if (f.ageSec < 15) return;   // 可能還在下載
+    const cur = await itemsDoc(); const r0 = cur && cur.report && cur.report[0];
+    if (r0) {
+      if (r0.file === f.name) { autoDone = key; return; }
+      const d = new Date(f.mtime); const fs = ymd(d).replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3') + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      if (r0.asOf && fs <= r0.asOf) return;   // 不比現在的新
+    }
+    try {
+      const resp = await helperFetch('/h/usale/file?name=' + encodeURIComponent(f.name), { timeout: 120000 });
+      if (!resp.ok) { let j = null; try { j = await resp.json(); } catch (e) { } throw new Error((j && j.error) || ('小幫手讀不到檔案（' + resp.status + '）')); }
+      const blob = await resp.blob();
+      const r = await importInventory(blob, f.name, f.mtime); autoDone = key;
+      await kvPut('auto_import', { at: nowStr(true), file: f.name, count: r.items.length, ok: true, msg: `自動匯入 ${f.name}：${r.items.length} 筆`, by: me ? me.user : '' });
+    } catch (e) {
+      autoFail = f.name;
+      try { await kvPut('auto_import', { at: nowStr(true), file: f.name, ok: false, msg: '自動匯入失敗：' + (e.message || e), by: me ? me.user : '' }); } catch (x) { }
+    }
+  })().finally(() => { autoBusy = null; });
+  return autoBusy;
+}
+route('GET', /^\/api\/inv\/stamp$/, async (q) => {
+  if (!q.me.ro && hasPerm(q.me, 'order')) await autoImportTick(q.me);
+  const all = await hotData('po_items');
+  const [auto, beat] = await Promise.all([kvGet('auto_import', null), kvGet('usale_beat', null)]);
+  return J({ importedAt: all.meta && !all.meta.cleared ? all.meta.importedAt : '', auto, beat });
+});
+// 🔁 uSale 自動匯出書籤（ec.mallbic.com，走轉接小視窗）回報心跳（舊 server.ps1:1269）
+route('POST', /^\/api\/usale\/beat$/, async (q) => {
+  const b = q.json || {}; const s = v => String(v == null ? '' : v).slice(0, 200);
+  await kvPut('usale_beat', { at: nowStr(true), state: s(b.state), next: s(b.next), msg: s(b.msg), by: q.me.user });
+  return J({ ok: true });
+});
+
+// 其他頁先給空資料（新品選品、每日自動新品還在舊系統），畫面不會壞
 route('GET', /^\/api\/bmver$/, async () => J(PO_BMV));
 route('GET', /^\/api\/newpick$/, async () => { const np = await kvGet('newpicks', {}); return J({ settings: np.settings || {}, items: np.items || [], have: [] }); });
-route('GET', /^\/api\/zhixia\/status$/, async () => J({ keySet: false, used: 0, limit: 1000, month: '', last: '', toolsAt: '', tools: [] }));
-route('GET', /^\/api\/zhixia\/(daily|shops|stockmkt)$/, async () => J({ ok: true, status: null, reco: null, data: { shops: [], kw: {}, data: {} } }));
-route('GET', /^\/api\/stockalert$/, async () => J({ ok: true, file: '', updated: '', total: 0, count: 0, soldOut: 0, alerts: [], reason: '庫存警示還在搬家中，暫時請用舊的叫貨系統' }));
-route('GET', /^\/api\/stockalert\/refresh$/, async () => J({ state: 'none' }));
 route('GET', /^\/api\/auto$/, async () => J({ settings: {}, date: '', today: '', dates: [], stat: null, picks: [], beat: null, suggest: [], diag: [] }));
 
 export async function poApi(req) {

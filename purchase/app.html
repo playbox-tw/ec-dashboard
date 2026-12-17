@@ -1411,7 +1411,7 @@ document.getElementById('mCsv').onclick = () => {
 // ================= 叫貨紀錄 =================
 // 書籤：在 1688「已買到的貨品」頁按一次 → 自動翻完最近 3 天的所有頁（第 1 遍往後翻到 3 天前；第 2 遍往回翻，補同一秒建立、換頁時被漏掉的訂單）＋讀訂單狀態 → 傳給本機叫貨系統自動配對訂單號（交易关闭的不算）
 // 書籤版本：書籤內容改了就把對應數字 +1；舊書籤按下去會提醒「請重新拖書籤」
-const BMV = { ord: 3, bo: 8, us: 2, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 js/purchase.js 的 PO_BMV 一樣
+const BMV = { ord: 3, bo: 8, us: 3, up: 3, mk: 4, ck: 2 };   // 🔴 要跟 js/purchase.js 的 PO_BMV 一樣
 // 2026-12 搬進儀表板：書籤不再連本機 localhost:8080。書籤一按就開一個「儀表板?po-relay=1」的小視窗（共用儀表板登入），
 //   /api 要求都用 postMessage 送給它處理（js/purchase.js poRelayStart）。LF(路徑, {method, headers, body}) 用法跟 fetch 一樣，回傳有 ok／status／json()／text()／blob()。
 //   要放在網站檢查之後、第一個 await 之前（開視窗要在按書籤當下，不然會被瀏覽器擋）。
@@ -1510,13 +1510,13 @@ alert('已傳好：\\n'+done.join('\\n')+'\\n\\n⚠️ 叫貨單還沒確認，�
 document.getElementById('bmkBo').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_BO.replace(/\n/g, ''));
 // 「uSale 自動匯出」書籤：在 uSale（莫筆克）後台按一次 → 分頁開著時每 2 小時（8～21 點）按「匯出商品資料」，檔案下載後叫貨系統自動匯入
 const BOOKMARKLET_US = `(async()=>{
-${bmvCheck('us', '🔁 uSale 自動匯出')}
 if(location.host!=='ec.mallbic.com'){alert('請在 uSale（莫筆克）後台頁面按這個書籤');return}
 if(window.__ycAuto){alert('自動匯出已經在跑了，這個分頁開著就好');return}
+${RELAY}${bmvCheck('us', '🔁 uSale 自動匯出')}
 const HRS=2,H0=8,H1=21;const sl=ms=>new Promise(r=>setTimeout(r,ms));const fmt=d=>String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
 let next=0,last='（還沒）',busy=false,t=0;
 const box=document.createElement('div');box.style.cssText='position:fixed;right:12px;bottom:40px;z-index:99999;background:#4c1d95;color:#fff;padding:8px 12px;border-radius:8px;font:13px sans-serif;box-shadow:0 2px 8px #0006;line-height:1.6';document.body.appendChild(box);
-const beat=(state,m)=>{try{const c=new AbortController();setTimeout(()=>c.abort(),8000);fetch('http://localhost:8080/api/usale/beat',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({state:state,next:next?fmt(new Date(next)):'',msg:m}),signal:c.signal}).catch(()=>{})}catch(e){}};
+const beat=(state,m)=>{try{if(window.__poRelayW&&window.__poRelayW.closed)box.title='叫貨系統連線小視窗被關掉了，狀態回報不到叫貨系統（匯出照常）';LF('/api/usale/beat',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({state:state,next:next?fmt(new Date(next)):'',msg:m})}).catch(()=>{})}catch(e){}};
 const show=s=>{box.innerHTML='🔁 叫貨系統自動匯出：'+s+'<br><small>上次：'+last+'　下次：'+(next?fmt(new Date(next)):'-')+'</small>　<a href="#" style="color:#fde68a">停止</a>';box.querySelector('a').onclick=e=>{e.preventDefault();clearInterval(t);box.remove();window.__ycAuto=null;beat('stopped','已停止')}};
 const now=()=>new Date().getTime();const plan=()=>{let d=new Date(now()+HRS*3600e3);if(d.getHours()>=H1||d.getHours()<H0){d=new Date(d.getHours()<H0?d:d.getTime()+86400e3);d.setHours(H0,5,0,0)}next=d.getTime()};
 const gf=()=>[...document.querySelectorAll('iframe')].find(f=>/Good_Entry/.test(f.src||''));
@@ -1556,8 +1556,8 @@ document.body.appendChild(box);draw();
 })().catch(e=>alert('失敗：'+e.message))`;
 document.getElementById('bmkUp').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_UP.replace(/\n/g, ''));
 document.getElementById('bmkUp').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在 1688 批量下單（上傳 Excel）的頁面按它', true); };
-document.getElementById('bmkUs').href = '#';   // 2026-12 搬家：uSale 自動匯入要本機小幫手（P5），先停用
-document.getElementById('bmkUs').onclick = e => { e.preventDefault(); msg('「🔁 uSale 自動匯出」還在搬家中（要本機小幫手），暫時請用舊叫貨系統的書籤', true); };
+document.getElementById('bmkUs').href = 'javascript:' + encodeURIComponent(BOOKMARKLET_US.replace(/\n/g, ''));
+document.getElementById('bmkUs').onclick = e => { e.preventDefault(); msg('請用滑鼠把這個按鈕「拖」到瀏覽器上方的書籤列，之後在 uSale（莫筆克）後台頁面按它', true); };
 // 每分鐘看一次：自動匯入了新庫存就重新載入；顯示 uSale 自動匯出狀態
 async function pollStamp() {
   try {
@@ -1571,6 +1571,7 @@ async function pollStamp() {
       else if (age > 2.6 && h >= 9 && h < 22) parts.push(`<span style="color:#dc2626">⚠️ uSale 自動匯出 ${Math.floor(age)} 小時沒動作（分頁可能被關掉或登出了）</span>`);
       else parts.push(`uSale 自動匯出：上次 ${esc(s.beat.at.slice(11, 16))}，下次 ${esc(s.beat.next || '-')}`);
     } else parts.push('<span class="muted">uSale 自動匯出還沒啟動（把下面紫色按鈕拖到書籤列，到 uSale 後台按一次）</span>');
+    parts.push('<span class="muted">（自動匯入要開著「叫貨小幫手」：下載資料夾出現新的商品列表，這一頁開著就會自動匯入）</span>');
     el.innerHTML = parts.join('<br>');
     if (INV && s.importedAt && s.importedAt !== INV.importedAt) { await loadState(); loadFiles().catch(() => {}); msg('🔁 已自動匯入 uSale 最新庫存，叫貨數已重新計算'); }
   } catch (e) { }
@@ -2299,12 +2300,13 @@ async function loadStockAlert() {
   const box = document.getElementById('stockAlertBox'); if (!box) return;
   let j; try { j = await (await fetch('/api/stockalert')).json(); } catch (e) { box.style.display = 'block'; box.innerHTML = '<b>庫存警示讀取失敗</b>：' + esc(e.message); return; }
   if (!j.file) { box.style.display = 'block'; box.innerHTML = '<span class="muted">' + esc(j.reason || '沒有資料') + '</span>'; return; }
-  if (!j.count) { box.style.display = 'block'; box.innerHTML = '<span class="muted">' + esc(j.updated) + '：爆品與 A 級目前都不需要叫貨。</span>'; return; }
+  const offN = j.note ? '<div style="color:#b45309;margin-bottom:4px">⚠️ ' + esc(j.note) + '（要更新庫存請先打開叫貨小幫手）</div>' : '';
+  if (!j.count) { box.style.display = 'block'; box.innerHTML = offN + '<span class="muted">' + esc(j.updated) + '：爆品與 A 級目前都不需要叫貨。</span>'; return; }
   STOCK_NAMES = [...new Set(j.alerts.map(a => a.good_name))]; if (STOCK_MKT === null) await loadStockMkt();
   const gc = g => g === '爆品' ? '#c53030' : '#b45309';
   const rows = j.alerts.map(a => '<tr><td><span style="color:' + gc(a.grade) + ';font-weight:700">' + esc(a.grade) + '</span></td><td>' + esc(a.good_name) + '</td><td>' + esc(a.style) + ' ' + esc(a.size) + '</td><td class="num">' + a.avail + '</td><td class="num">' + a.daily + '</td><td class="num" style="font-weight:700;color:' + (a.soldOut ? '#c53030' : '#b45309') + '">' + (a.soldOut ? '已沒庫存' : a.days + ' 天') + '</td><td class="num">' + a.safety + '</td><td class="num">' + a.suggest + '</td><td class="small">' + stockMktCell(a.good_name) + '</td></tr>').join('');
   box.style.display = 'block';
-  box.innerHTML = '<div style="font-weight:700;color:#c53030;font-size:15px">⚠️ 要叫貨：' + j.count + ' 個規格（已沒庫存 ' + j.soldOut + ' 個）</div>' +
+  box.innerHTML = offN + '<div style="font-weight:700;color:#c53030;font-size:15px">⚠️ 要叫貨：' + j.count + ' 個規格（已沒庫存 ' + j.soldOut + ' 個）</div>' +
     '<div class="muted small" style="margin:2px 0 8px">資料：' + esc(j.file) + '（' + esc(j.updated) + '）｜主倉，可用量含未到貨｜只看爆品、A 級｜日均銷量 = 近 3/10/30 天加權（0.4/0.3/0.3）｜交期 ' + j.lead + ' 天：可售天數不足交期、或低於安全庫存就列入｜排除【C】商品</div>' +
     '<div class="tablewrap" style="max-height:420px"><table class="small"><thead><tr><th>分級</th><th>商品</th><th>款式 / 尺寸</th><th class="num">可用（含未到貨）</th><th class="num">日均銷量</th><th class="num">可售天數</th><th class="num">安全庫存</th><th class="num">莫筆克建議量</th><th>蝦皮行情（知蝦）</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   const today = new Date().toISOString().slice(0, 10);
@@ -2401,7 +2403,8 @@ async function loadReco() {
   else {
     const steps = Object.entries(s.steps || {}).map(([k, v]) => `${v.ok === true ? '✅' : v.ok === false ? '❌' : '⏳'} ${esc(k)}：${esc(v.msg)}`).join('<br>');
     box.innerHTML = `<b>${s.state === 'running' ? '⏳ 每日更新進行中…' : s.state === 'done' ? `✅ ${esc(s.day)} 每日更新完成（${esc(String(s.finished).slice(11, 16))}，用了知蝦 ${s.usedEnd - s.usedStart} 次）` : '❌ 每日更新中途停掉了，可以按「現在更新」再跑'}</b><br>${steps}`;
-    clearTimeout(recoT); if (s.state === 'running') recoT = setTimeout(loadReco, 5000);
+    if (s.offline) box.innerHTML = '<div style="color:#b45309;margin-bottom:4px">⚠️ ' + esc(s.offline) + '</div>' + box.innerHTML;
+    clearTimeout(recoT); if (s.state === 'running' && !s.offline) recoT = setTimeout(loadReco, 5000);
   }
   const body = document.getElementById('recoBody');
   if (!r || !r.items || !r.items.length) { body.innerHTML = '<tr><td colspan="11" class="muted" style="padding:12px">還沒有推薦</td></tr>'; return; }
