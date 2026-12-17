@@ -1862,7 +1862,7 @@ try {
     return doc(db, col, id);
   };
   // putDocs 分批（純函式）：照順序切，一批 ≤ maxN 份、估計 ≤ maxBytes（JSON UTF-8 位元組＋每份 200 位元組名稱開銷）；單份超過上限自己一批
-  const poPutDocsGroups = (list, maxN = 400, maxBytes = 4 * 1024 * 1024) => {
+  const poPutDocsGroups = (list, maxN = 400, maxBytes = 1024 * 1024) => {
     const enc = new TextEncoder(); const groups = []; let cur = [], curB = 0;
     for (const x of list) {
       const b = enc.encode(JSON.stringify(x.data)).length + 200;
@@ -1897,8 +1897,9 @@ try {
       }, onErr);
     },
     writePaths: (col, id, pairs) => kpiWriteTo(poRef(col, id), pairs).then(() => ({ ok: true })),
-    // putDocs([{col, id, data}])：整份覆蓋；分批送（每批各自原子）：一批最多 400 份、估計大小不超過 4 MB
-    //   （Firestore 單次寫入請求上限約 10 MiB；舊叫貨資料約 10 MB，一次送會整批失敗。大小用 JSON 的 UTF-8 位元組估、留一倍餘裕。
+    // putDocs([{col, id, data}])：整份覆蓋；分批送（每批各自原子）：一批最多 400 份、估計大小不超過 1 MB
+    //   （Firestore 一次交易的上限要連欄位索引一起算：2026-12-17 正式站實測，母表 59 份、JSON 3.5 MB 的一批就被拒絕
+    //   「Transaction too big」；一份一份送全部成功（最大一份約 590 KB）。所以一批只放 1 MB，單份超過自己一批。
     //   分組是純函式 window.__poPutDocsGroups，離線可驗）
     putDocs: async (list) => {
       if (!Array.isArray(list) || !list.length) return { ok: true, n: 0 };
