@@ -2265,10 +2265,16 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .adjimp-sure input{width:16px;height:16px;flex:none;}
 .adjimp-msg ol{margin:6px 0 8px;padding-left:20px;}
 .adjimp-link{padding:5px 12px;border:1px solid var(--danger);border-radius:var(--radius-sm);background:var(--surface);color:var(--danger);font-size:13px;cursor:pointer;}
+.adjimp-rep{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-top:14px;font-size:13px;color:var(--text);}
+.adjimp-rep label{display:flex;align-items:center;gap:8px;cursor:pointer;}
+.adjimp-rep input[type=checkbox]{width:16px;height:16px;}
+.adjimp-rep input[type=date]{padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);font:inherit;}
+.adjimp-sum{margin-top:12px;font-size:15px;font-weight:700;color:var(--text);}
+.adjimp-diff[open]{max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;}
 .adjimp-tbl{width:100%;margin-top:14px;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;}
 .adjimp-tbl th,.adjimp-tbl td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:normal;color:var(--text);background:var(--surface);}
 .adjimp-tbl thead th{font-size:12px;font-weight:600;color:var(--text-muted);}
-.adjimp-tbl tbody th{text-align:left;font-weight:600;}
+.adjimp-tbl tbody th{text-align:left;font-weight:600;white-space:nowrap;}
 .adjimp-tbl td.adjimp-n{font-size:20px;font-weight:700;color:var(--primary);}
 .adjimp-li{margin-top:8px;font-size:13px;color:var(--text);}
 .adjimp-li summary{cursor:pointer;color:var(--text-muted);}

@@ -7,6 +7,8 @@
 // ② 手打（submitProfitNote → saveNotes 單一品號）跟改版前 38e4d26 完全一樣：每一次 localStorage 讀寫的順序與內容、
 //    記憶體、待同步集合、呼叫過的函式逐項比對。
 // ③ 匯入一批＝同樣內容一筆一筆手打的最後結果（資料與三份待同步登記）。
+// ⑤ 取代模式（2026-12-17）：取代／新增／跳過／多筆不動／空白不動／日期欄；結果＝同內容逐筆手動編輯（真的跑 _pnmEditNote）；
+//    沒勾取代時跟 v987（4a1adff）的匯入逐步相同。
 // ④ 本機空間不足：整批不寫、三份待同步登記都不動；存到一半失敗：整批還原。
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
@@ -143,6 +145,62 @@ const regs = b => ({ dirty: b.m.get('ec_notes_dirty'), items: b.m.get('ec_notes_
 { const b = imp({ ls: { ec_notes_dirty: JSON.stringify(['ec_notes|' + ADS]), ec_notes_items_dirty: JSON.stringify({ ['ec_notes|' + ADS]: ['Q'] }), ['ec_notes|' + ADS]: '{"Q":{"adjustments":[{"date":"2026/12/17","text":"還沒同步"}]}}' } }), x = [...b.m].join(); b.go(); b.confirm();
   eq([...b.m].join(), x, '本機有重整前沒同步的調整、畫面沒有：擋下'); ok(/先按/.test(b.render()[0].err), '有說明要先同步'); }
 
+// ── ⑤ 取代模式 ──
+{
+  const D = vm.runInContext('_adjToday()', box(cur).c), K = { date: D, by: 'Kelly' }, GP = { period: '2026/12|first' };
+  const RM = {
+    ['ec_notes|' + ADS]: {
+      A: { adjustments: [{ date: '2026/12/01', text: '別天', by: 'Kelly' }, { ...K, text: '舊A' }, { date: D, text: '同事', by: 'Inna' }] }, B: { adjustments: [{ ...K, text: 'ab' }] },
+      N: { adjustments: [{ ...K, text: '一' }, { ...K, text: '二' }] }, D: { adjustments: [{ ...K, text: '留著' }] }, S: { adjustments: [{ date: D, text: '同事', by: 'Inna' }] }, X: { adjustments: [{ date: D, text: '沒有記錄人' }] },
+    },
+    ['ec_notes|' + GR]: {
+      A: { adjustments: [{ ...K, text: '上一期', period: '2026/11|second' }, { ...K, text: '舊ga', ...GP }] }, B: { adjustments: [{ ...K, text: '別期', period: '2026/12|second' }] }, D: { adjustments: [{ ...K, text: '留著', ...GP }] },
+    },
+  };
+  const it = [['A', '新A', '新ga'], ['B', 'ab', 'gb'], ['N', 'n', ''], ['D', '（已處理）', ''], ['S', 's', ''], ['X', 'x', ''], ['Q', 'q', ''], ['Z', 'z', 'z']].map(([code, ads, growth]) => ({ code, ads, growth }));
+  const bl = 'ABNDSXQ'.split('').map(code => ({ code }));
+  const open = (opt, date) => {
+    const b = imp(Object.assign({ mem: RM, built: bl }, opt)); b.c.__items = it; b.c.__d = date === undefined ? D.replace(/\//g, '-') : date;
+    vm.runInContext("_adjImp.shop='好麻吉';_adjImp.items=window.__items;_adjImp.date=_adjToday();adjImpSetRep(true);adjImpSetDate(window.__d);", b.c); return b;
+  };
+  const plan = b => JSON.parse(vm.runInContext('JSON.stringify(_adjImp.plan)', b.c));
+  const b = open(), p = plan(b);
+  eq(p.ads, { imp: [{ code: 'Q', text: 'q' }], had: ['S', 'X'], done: ['D'], blank: [], rep: [{ code: 'A', old: '舊A', text: '新A' }], same: ['B'], multi: ['N'] }, '取代模式（廣告）：取代／新增／相同／多筆／同事的／沒有記錄人的／已處理');
+  eq(p.growth, { imp: [{ code: 'B', text: 'gb' }], had: [], done: [], blank: ['N', 'D', 'S', 'X', 'Q'], rep: [{ code: 'A', old: '舊ga', text: '新ga' }], same: [], multi: [] }, '取代模式（商品）：只看這一期、空白不動'); eq(p.miss, ['Z'], '取代模式：對不到照列');
+  b.confirm(); const a = JSON.parse(b.m.get('ec_notes|' + ADS)), g = JSON.parse(b.m.get('ec_notes|' + GR));
+  eq(a.A.adjustments, [{ date: '2026/12/01', text: '別天', by: 'Kelly' }, { ...K, text: '新A' }, { date: D, text: '同事', by: 'Inna' }], '只改那一筆的 text，date／by 與其他筆不動');
+  eq(g.A.adjustments, [RM['ec_notes|' + GR].A.adjustments[0], { ...K, text: '新ga', ...GP }], '商品：period 不動、別期的不動');
+  ['N', 'D', 'S', 'X', 'B'].forEach(c => eq(a[c], RM['ec_notes|' + ADS][c], '沒被動到：' + c));
+  ok(/取代 廣告調整 1 筆、商品調整 1 筆；新增 廣告調整 1 筆、商品調整 1 筆/.test(b.render().pop().done), '取代模式完成訊息');
+  b.c.__items = it; vm.runInContext('_adjImp.items=window.__items;_adjImpPreview()', b.c); const q = plan(b); eq([q.ads.rep.length, q.growth.rep.length, q.ads.imp.length, q.growth.imp.length], [0, 0, 0, 0], '再跑一次：取代 0、新增 0');
+  // 日期欄
+  for (const d of ['2026-12-02', '']) { const x = plan(open({}, d)); eq([x.ads.rep.length, x.growth.rep.length, x.ads.multi.length, x.ads.same.length], [0, 0, 0, 0], '日期改成「' + d + '」：全部不符合、取代 0'); }
+  eq(plan(open({}, '2026-12-01')).ads.rep, [{ code: 'A', old: '別天', text: '新A' }], '日期選 12/01：取代的是那天寫的那一筆');
+  eq(plan(open({ user: null })).ads.rep.length, 0, '沒登入：取代 0'); eq(plan(open({ user: { username: 'Inna' } })).ads.rep.map(x => x.code), ['A', 'S'], '換人登入：只取代自己寫的');
+  { const x = open({ ro: true }); x.confirm(); ok(!x.m.size, '唯讀：取代也不寫'); }
+  { const x = open({ ls: { fill: 'x'.repeat(50000) } }); x.c.__limit = 50100; const s0 = JSON.stringify([...x.m]), m0 = JSON.stringify(x.c.Store._profitMem); x.confirm(); ok(JSON.stringify([...x.m]) === s0 && JSON.stringify(x.c.Store._profitMem) === m0 && !x.c._pendingSyncKeys.size && x.render().pop().space, '空間不足：取代也整批不寫'); }
+  { const x = open(); vm.runInContext('adjImpSetRep(true);_adjImp.date="2026/12/02"', x.c); x.confirm(); ok(!x.m.size, '預覽後日期變了：不寫、重算預覽'); }
+
+  // 取代一批 ＝ 逐筆手動編輯（真的跑 _pnmEditNote：開編輯框 → 打字 → Enter）
+  const only = it.filter(x => x.code === 'A'), y = open(); y.c.__items = only; vm.runInContext('_adjImp.items=window.__items;_adjImpPreview()', y.c); y.confirm();
+  const h = box(cur, { mem: RM }); ['renderPnmList', 'renderPnmHistory', 'renderPnmInsight'].forEach(n => { h.c[n] = () => { }; });
+  let inp; h.c.document.createElement = () => (inp = { ev: {}, focus() { }, select() { }, addEventListener(n, f) { this.ev[n] = f; } });
+  vm.runInContext(fn(cur, '_pnmEditNote'), h.c);
+  const edit = (key, code, i, text) => { h.c._pnm = { shopKey: key, code }; h.c.__b = { closest: () => ({ querySelector: () => ({}), replaceChild() { } }) }; h.c.__i = i; vm.runInContext('_pnm=window._pnm;_pnmEditNote(__i,__b)', h.c); inp.value = text; inp.ev.keydown({ key: 'Enter', preventDefault() { } }); };
+  edit(ADS, 'A', 1, '新A'); edit(GR, 'A', 1, '新ga');
+  ok(h.m.size === 4, '手動編輯有真的存'); eq(regs(y), regs(h), '取代一批＝逐筆手動編輯：資料、三份待同步登記、記憶體');
+  eq(y.log.filter(x => x[0] === 'set' && x[1] !== '__adjimp_probe'), h.log.filter(x => x[0] === 'set'), '取代一批＝逐筆手動編輯：寫入 localStorage 的順序與內容');
+}
+{ // 沒勾取代：跟 v987 逐步相同
+  const v987 = lf(execFileSync('git', ['show', '4a1adff:js/profit.js'], { cwd: ROOT, maxBuffer: 1 << 28 }).toString('utf8'));
+  const run = src => {
+    const b = box(src, { mem: MEM, built }); vm.runInContext(cut(src, '// ADJ-IMPORT-PURE-BEGIN', '// ══════ 「🎯 零動銷」彈窗（蝦皮四家；塊 A') + '\nvar __r=[];_adjImpRender=m=>{__r.push(m||{});};', b.c);
+    b.c.__items = items; vm.runInContext("_adjImp.shop='好麻吉';_adjImp.items=window.__items;_adjImpPreview();var __p=JSON.stringify(_adjImp.plan);confirmAdjImport()", b.c);
+    return [b.log, b.calls, regs(b), [...b.m], vm.runInContext('JSON.stringify([__r,__p])', b.c)];
+  };
+  const o = run(v987), z = run(cur); ok(o[0].length > 6, 'v987 有跑到'); ['localStorage 讀寫紀錄', '呼叫', '資料與登記', '本機', '畫面參數與計畫'].forEach((n, i) => eq(z[i], o[i], '跳過模式跟 v987 一樣：' + n));
+}
+
 // ── ④ 空間不足 ──
 {
   const b = imp({ ls: { fill: 'x'.repeat(50000), ec_notes_dirty: '["keep"]' } }); b.c.__limit = 50100;
@@ -158,7 +216,7 @@ const regs = b => ({ dirty: b.m.get('ec_notes_dirty'), items: b.m.get('ec_notes_
 }
 
 // ── 接線 ──
-['openAdjImport', 'closeAdjImport', 'onAdjImportFile', 'confirmAdjImport', 'adjImpFreeSpace'].forEach(n => ok(new RegExp('\\n  openAdjImport,[^\\n]*\\b' + n + '\\b|\\n  ' + n + ',').test(cur), n + ' 有掛到 window'));
+['openAdjImport', 'closeAdjImport', 'onAdjImportFile', 'confirmAdjImport', 'adjImpFreeSpace', 'adjImpSetRep', 'adjImpSetDate'].forEach(n => ok(new RegExp('\\n  openAdjImport,[^\\n]*\\b' + n + '\\b|\\n  ' + n + ',').test(cur), n + ' 有掛到 window'));
 ok(!/style=/.test(cut(cur, '// ADJ-IMPORT-PURE-BEGIN', 'function _adjImpSnapshot')), '沒有 inline style');
 ok(!/__cloud|setField|writePaths|syncToCloud\(/.test(IMPORT), '匯入區塊沒有任何雲端寫入');
 console.log((fail ? '❌' : '✅') + ' adj-import：' + pass + ' 過、' + fail + ' 失敗'); process.exit(fail ? 1 : 0);

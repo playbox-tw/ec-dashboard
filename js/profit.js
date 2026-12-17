@@ -36186,15 +36186,19 @@ function adjImpParse(rows){
   return {ok:true,problem:'',items,noCode};
 }
 // has＝{ code(c) 這一期報表有沒有這個編號, ads(c) / growth(c) 這一期打過沒有 }。兩欄各自判斷；對不到的編號兩欄都不算。
-function adjImpPlan(items,has){
-  const col=()=>({imp:[],had:[],done:[],blank:[]});
+// mine（取代模式才傳）＝{ ads(c), growth(c) }：這一期「指定日期＋登入者」寫的紀錄文字陣列。剛好一筆且文字不同才取代；兩筆以上不動、列成要手動；沒有才走原本規則。
+//   沒傳 mine ＝原本的「跳過」模式，結果形狀不變。
+function adjImpPlan(items,has,mine){
+  const col=()=>mine?{imp:[],had:[],done:[],blank:[],rep:[],same:[],multi:[]}:{imp:[],had:[],done:[],blank:[]};
   const out={ads:col(),growth:col(),miss:[]};
   (items||[]).forEach(it=>{
     if(!has.code(it.code)){ out.miss.push(it.code); return; }
     ['ads','growth'].forEach(k=>{
-      const t=it[k], c=out[k];
+      const t=it[k], c=out[k], m=mine?mine[k](it.code):[];
       if(!t) c.blank.push(it.code);
       else if(adjImpIsDone(t)) c.done.push(it.code);
+      else if(m.length>1) c.multi.push(it.code);
+      else if(m.length===1) m[0]===t ? c.same.push(it.code) : c.rep.push({code:it.code,old:m[0],text:t});
       else if(has[k](it.code)) c.had.push(it.code);
       else c.imp.push({code:it.code,text:t});
     });
@@ -36214,10 +36218,10 @@ function adjImpNameWarn(fileName,shop,month,half,shops){
   return bad.length?'檔名寫的是「'+bad.join(' ')+'」，跟畫面選的不一樣，請確認沒有選錯。':'';
 }
 // ADJ-IMPORT-PURE-END
-const _adjImp={shop:'',file:'',items:null,noCode:[],plan:null,sig:'',seq:0};
+const _adjImp={shop:'',file:'',items:null,noCode:[],plan:null,sig:'',seq:0,rep:false,date:''};   // rep＝取代模式，date＝要取代哪一天寫的（YYYY/MM/DD）
 const _ADJ_IMP_PROBE='__adjimp_probe';
 const _adjImpOverlay=()=>document.getElementById('adjimp-overlay');
-const _adjImpSig=p=>JSON.stringify(p);
+const _adjImpFullSig=p=>_adjImpPeriodLabel(_adjImp.shop)+_adjImp.rep+_adjImp.date+JSON.stringify(p);
 function _adjImpKeys(shop){
   const s=state[shop];
   return {ads:shop+'|'+s.curMonth+'|'+s.curHalf, growth:shop+'_growth'};
@@ -36249,6 +36253,12 @@ function _adjImpNameWarnNow(){
   const s=state[_adjImp.shop];
   return adjImpNameWarn(_adjImp.file,_adjImp.shop,s.curMonth,s.curHalf,_US_SHOPS);
 }
+// 取代模式：一個品號在這一期裡，日期＝指定那天、記錄人＝登入者的紀錄（沒有 by 的舊紀錄、沒登入都不算）
+function _adjImpMine(list,growth){
+  const s=state[_adjImp.shop], by=String(window.App?.currentUser?.username||'').trim();
+  if(!by||!_adjImp.date) return [];
+  return (list||[]).filter(a=>a&&a.date===_adjImp.date&&a.by===by&&(!growth||_inGrowthPeriod(a,s.curMonth,s.curHalf)));
+}
 function _adjImpBuildPlan(shop,items){
   const s=state[shop], ks=_adjImpKeys(shop), ads=getNotes(ks.ads), gr=getNotes(ks.growth);
   const rows=new Map(s._built.map(r=>[String(r.code),r]));   // 全部商品，不看畫面的搜尋／篩選
@@ -36257,12 +36267,17 @@ function _adjImpBuildPlan(shop,items){
     code:c=>rows.has(c),
     ads:c=>((ads[c]&&ads[c].adjustments)||[]).some(filled)||!!String((rows.get(c)||{}).note||'').trim(),   // 舊報表的 note 也畫在廣告調整格，一樣算打過
     growth:c=>((gr[c]&&gr[c].adjustments)||[]).some(a=>filled(a)&&_inGrowthPeriod(a,s.curMonth,s.curHalf)),
-  });
+  },_adjImp.rep?{
+    ads:c=>_adjImpMine(ads[c]&&ads[c].adjustments,false).map(a=>String(a.text||'')),
+    growth:c=>_adjImpMine(gr[c]&&gr[c].adjustments,true).map(a=>String(a.text||'')),
+  }:undefined);
 }
+function adjImpSetRep(on){ _adjImp.rep=!!on; _adjImpPreview(); }
+function adjImpSetDate(v){ _adjImp.date=String(v||'').replace(/-/g,'/'); _adjImpPreview(); }
 function openAdjImport(shop){
   if(_roSyncBlocked('openAdjImport')) return;
   const ov=_adjImpOverlay(); if(!ov||!state[shop]) return;
-  _adjImp.shop=shop; _adjImp.file=''; _adjImp.items=null; _adjImp.noCode=[]; _adjImp.plan=null; _adjImp.sig=''; _adjImp.seq++;
+  _adjImp.shop=shop; _adjImp.file=''; _adjImp.items=null; _adjImp.noCode=[]; _adjImp.plan=null; _adjImp.sig=''; _adjImp.rep=false; _adjImp.date=_adjToday(); _adjImp.seq++;
   ov.classList.add('open');
   _adjImpRender();
 }
@@ -36291,7 +36306,7 @@ function _adjImpPreview(msg){
   const b=_adjImpBlock(_adjImp.shop);
   if(b){ _adjImp.plan=null; _adjImpRender({err:b}); return; }
   _adjImp.plan=_adjImpBuildPlan(_adjImp.shop,_adjImp.items);
-  _adjImp.sig=_adjImpPeriodLabel(_adjImp.shop)+_adjImpSig(_adjImp.plan);
+  _adjImp.sig=_adjImpFullSig(_adjImp.plan);
   _adjImpRender(msg?{warn:msg}:null);
 }
 function _adjImpRender(m){
@@ -36314,21 +36329,30 @@ function _adjImpRender(m){
     <button class="adjimp-link" onclick="adjImpFreeSpace()">釋出空間</button></div>`;
   let n=0;
   if(p){
-    n=p.ads.imp.length+p.growth.imp.length;
+    const rep=_adjImp.rep, cnt=k=>(p.ads[k]||[]).length+(p.growth[k]||[]).length;
+    n=cnt('imp')+cnt('rep');
+    h+=`<div class="adjimp-rep"><label><input type="checkbox" onchange="adjImpSetRep(this.checked)"${rep?' checked':''}>取代模式：換掉我之前寫的</label>${rep?`<label>要取代哪一天寫的 <input type="date" value="${e(_adjImp.date.replace(/\//g,'-'))}" onchange="adjImpSetDate(this.value)"></label>`:''}</div>`;
+    if(rep) h+=`<div class="adjimp-msg is-warn"><b>取代 ${e(_adjImp.date||'（還沒選日期）')} 由 ${e(who||'未登入')} 寫的紀錄</b><br>同一天自己手打的紀錄也會被換掉，請看舊文字確認。</div><div class="adjimp-sum">取代 ${cnt('rep')} 筆、新增 ${cnt('imp')} 筆、跳過 ${cnt('same')+cnt('had')+cnt('done')+cnt('blank')} 筆、需要手動 ${cnt('multi')} 筆</div>`;
     const nw=_adjImpNameWarnNow();
     if(nw) h+=`<div class="adjimp-msg is-warn">${e(nw)}${n?`<label class="adjimp-sure"><input type="checkbox" id="adjimp-sure">我確定要匯到『${e(shop)}｜${e(_adjImpPeriodLabel(shop))}』</label>`:''}</div>`;
     if(s.curHalf==='full'&&shop!==TEST_SHOP_ID) h+=box('is-warn','現在選的是「整月」。整月和上下半月是分開的紀錄，上半月、下半月打過的在這裡不算打過。');
-    const tr=(l,c)=>`<tr><th scope="row">${l}</th><td class="adjimp-n">${c.imp.length}</td><td>${c.had.length}</td><td>${c.done.length}</td><td>${c.blank.length}</td></tr>`;
-    h+=`<table class="adjimp-tbl"><thead><tr><th></th><th>會匯入</th><th>這期已打過，跳過</th><th>（已處理），跳過</th><th>空白，跳過</th></tr></thead><tbody>${tr('廣告調整',p.ads)}${tr('商品調整',p.growth)}</tbody></table>`;
+    const tr=(l,c)=>`<tr><th scope="row">${l}</th>${rep?`<td class="adjimp-n">${c.rep.length}</td>`:''}<td class="adjimp-n">${c.imp.length}</td>${rep?`<td>${c.same.length}</td>`:''}<td>${c.had.length}</td><td>${c.done.length}</td><td>${c.blank.length}</td>${rep?`<td>${c.multi.length}</td>`:''}</tr>`;
+    h+=`<table class="adjimp-tbl"><thead><tr><th></th>${rep?'<th>會取代</th><th>會新增</th><th>內容相同，跳過</th>':'<th>會匯入</th>'}<th>這期已打過，跳過</th><th>（已處理），跳過</th><th>空白，跳過</th>${rep?'<th>需要手動處理</th>':''}</tr></thead><tbody>${tr('廣告調整',p.ads)}${tr('商品調整',p.growth)}</tbody></table>`;
     const li=(l,a)=>a.length?`<details class="adjimp-li"><summary>${l} ${a.length} 筆</summary><div>${a.map(e).join('、')}</div></details>`:'';
+    if(rep){
+      const rows=[['廣告調整',p.ads],['商品調整',p.growth]].flatMap(([l,c])=>c.rep.map(x=>`<div><b>${e(x.code)}</b>｜${l}｜${e(x.old)} <b>→</b> ${e(x.text)}</div>`));
+      if(rows.length) h+=`<details class="adjimp-li adjimp-diff"><summary>看要取代的 ${rows.length} 筆（編號｜欄｜舊文字 → 新文字）</summary>${rows.join('')}</details>`;
+      const mu=[...p.ads.multi.map(c=>c+'（廣告調整）'),...p.growth.multi.map(c=>c+'（商品調整）')];
+      if(mu.length) h+=box('is-warn','需要手動處理 '+mu.length+' 筆（同一天寫了不只一筆，不會動到）：'+mu.join('、'));
+    }
     h+=p.miss.length?`<div class="adjimp-msg is-warn">對不到編號 ${p.miss.length} 筆（這一期報表沒有，不會匯入）：${p.miss.map(e).join('、')}</div>`:'<div class="adjimp-note">對不到編號 0 筆</div>';
     if(_adjImp.noCode.length) h+=box('is-warn','有 '+_adjImp.noCode.length+' 列沒有編號，不會匯入（Excel 第 '+_adjImp.noCode.slice(0,20).join('、')+' 列）');
     h+=li('廣告調整已打過',p.ads.had)+li('商品調整已打過',p.growth.had);
     h+=`<div class="adjimp-note">檔案共 ${_adjImp.items.length} 個編號。記錄人：${e(who||'未登入')}，日期：${e(_adjToday())}（工作日誌會算在這個人身上）。</div>`;
-    if(!n) h+=box('is-warn','沒有需要匯入的調整。');
+    if(!n) h+=box('is-warn',rep?'沒有需要取代或新增的調整。':'沒有需要匯入的調整。');
   }
   body.innerHTML=h;
-  foot.innerHTML=`<button class="adjimp-cancel" onclick="closeAdjImport()">取消</button><button class="gen-btn" onclick="confirmAdjImport()"${p&&n?'':' disabled'}>${p&&n?'確認匯入 '+n+' 筆':'確認匯入'}</button>`;
+  foot.innerHTML=`<button class="adjimp-cancel" onclick="closeAdjImport()">取消</button><button class="gen-btn" onclick="confirmAdjImport()"${p&&n?'':' disabled'}>${!p||!n?'確認匯入':_adjImp.rep?'確認取代 '+(p.ads.rep.length+p.growth.rep.length)+' 筆、新增 '+(p.ads.imp.length+p.growth.imp.length)+' 筆':'確認匯入 '+n+' 筆'}</button>`;
 }
 function adjImpFreeSpace(){
   closeAdjImport();
@@ -36373,14 +36397,16 @@ function confirmAdjImport(){
   const shop=_adjImp.shop; if(!_adjImp.plan||!_adjImp.items) return;
   const b=_adjImpBlock(shop); if(b){ _adjImp.plan=null; _adjImpRender({err:b}); return; }
   const plan=_adjImpBuildPlan(shop,_adjImp.items);
-  if(_adjImpPeriodLabel(shop)+_adjImpSig(plan)!==_adjImp.sig){ _adjImpPreview('預覽之後資料有變，上面是重新算過的數字，請看過再按一次。'); return; }
+  if(_adjImpFullSig(plan)!==_adjImp.sig){ _adjImpPreview('預覽之後資料有變，上面是重新算過的數字，請看過再按一次。'); return; }
   if(_adjImpNameWarnNow()&&!document.getElementById('adjimp-sure')?.checked){ showToast('檔名跟畫面選的不一樣，請先勾選「我確定要匯到…」再匯入','error',4000); return; }
   const ks=_adjImpKeys(shop), writes=[];
-  [[ks.ads,plan.ads.imp],[ks.growth,plan.growth.imp]].forEach(([sk,imp])=>{
-    if(!imp.length) return;
+  [[ks.ads,plan.ads],[ks.growth,plan.growth]].forEach(([sk,{imp,rep=[]}])=>{
+    if(!imp.length&&!rep.length) return;
     const notes=getNotes(sk);
     imp.forEach(x=>{ if(!notes[x.code]) notes[x.code]={adjustments:[]}; if(!Array.isArray(notes[x.code].adjustments)) notes[x.code].adjustments=[]; notes[x.code].adjustments.push(_adjNewEntry(sk,x.text)); });
-    writes.push({sk,notes,codes:imp.map(x=>x.code)});
+    // 取代＝就地改 text（date／by／period 不動），跟手動編輯 _pnmEditNote 的 save() 同樣做法、同一支 saveNotes
+    rep.forEach(x=>{ _adjImpMine(notes[x.code].adjustments,sk===ks.growth)[0].text=x.text; });
+    writes.push({sk,notes,codes:[...imp,...rep].map(x=>x.code)});
   });
   if(!writes.length) return;
   if(!_adjImpSpaceOk(writes)){ _adjImpRender({space:true}); return; }
@@ -36395,7 +36421,9 @@ function confirmAdjImport(){
     return;
   }
   applyFilters(shop,{keepScroll:true});
-  const done='已匯入這台電腦：廣告調整 '+plan.ads.imp.length+' 筆、商品調整 '+plan.growth.imp.length+' 筆。';
+  const done=_adjImp.rep
+    ? '已存到這台電腦：取代 廣告調整 '+plan.ads.rep.length+' 筆、商品調整 '+plan.growth.rep.length+' 筆；新增 廣告調整 '+plan.ads.imp.length+' 筆、商品調整 '+plan.growth.imp.length+' 筆。'
+    : '已匯入這台電腦：廣告調整 '+plan.ads.imp.length+' 筆、商品調整 '+plan.growth.imp.length+' 筆。';
   _adjImp.plan=null; _adjImp.items=null;
   _adjImpRender({done});
 }
@@ -37806,7 +37834,7 @@ Object.assign(window, {
   openTestShopHelp,closeTestShopHelp,    // 測試通路期間列 ⓘ 與彈窗關閉鈕的 inline onclick 用，缺了會 ReferenceError、按鈕靜默失效
   openKpiCmpHelp,closeKpiCmpHelp,        // 頂端「ⓘ 比較基準」+ 表頭三顆 ? + 彈窗關閉鈕的 inline onclick 用，同上
   openDeleteFileModal,openDistModal,openFilter,openGrowthSettings,openNotePopup,openUnmatchedModal,
-  openAdjImport,closeAdjImport,onAdjImportFile,confirmAdjImport,adjImpFreeSpace,   // 匯入調整建議（2026-12-17）
+  openAdjImport,closeAdjImport,onAdjImportFile,confirmAdjImport,adjImpFreeSpace,adjImpSetRep,adjImpSetDate,   // 匯入調整建議（2026-12-17）
   openTagFxModal,closeTagFxModal,setTagFxMode,toggleTagFxExpand,tagFxJump,   // 標籤成效彈窗的 inline onclick 用，缺了會 ReferenceError、按鈕靜默失效
   openTestSettings,closeTestSettings,addTestDraftCond,removeTestDraftCond,deleteTestDraftRule,addTestDraftRule,saveTestSettings,
   openUploadModal,outsideClick,parseAdsCsv,patchRow,pill,readGrowthNewConds,readNewConds,
