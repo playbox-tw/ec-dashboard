@@ -193,7 +193,7 @@ eq(P.CUP_BUYOUT_MAP_SEED, { '522244896536552': 'A04-10', '522244896538361': 'H36
 // ── 6. firebase.js：物件、位置、讀回比對 ──
 {
   const objs = fb.match(/^\s*(window\.)?__cloud[A-Za-z0-9_]*\s*=/gm) || [];
-  eq(objs.length, 36, '__cloud 物件 36 個');
+  eq(objs.length, 37, '__cloud 物件 37 個（2026-12-17 叫貨 __cloudPurchase +1）');
   const i = fb.indexOf('window.__cloudCoupangBuyout = {'), ev = fb.indexOf("new Event('cloudStoreReady')");
   ok(i > 0 && i < ev, '__cloudCoupangBuyout 在 new Event( 貼入點之前');
   const body = fb.slice(i, fb.indexOf('\n  };\n', i));
@@ -408,7 +408,7 @@ eq(P.CUP_BUYOUT_MAP_SEED, { '522244896536552': 'A04-10', '522244896538361': 'H36
 }
 
 // ── 7. 本機防護計數要同步改 ──
-ok(/36 個物件 \/ 56 個寫入方法/.test(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8')), 'CLAUDE.md 寫 36 個物件 / 56 個寫入方法');
+ok(/37 個物件 \/ 58 個寫入方法/.test(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8')), 'CLAUDE.md 寫 37 個物件 / 58 個寫入方法');
 
 console.log((fail ? '❌' : '✅') + ' coupang-buyout：' + pass + ' 通過、' + fail + ' 失敗');
 process.exit(fail ? 1 : 0);
