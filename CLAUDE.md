@@ -628,6 +628,12 @@ ESM 有個致命陷阱必須牢記：
   - 開站就地壓縮：profit.js 載入 3 秒後逐把把未壓縮的報表快取覆寫成 LZ1（只碰 4 段報表 key，覆寫前重讀比對、寫完讀回、不一致寫回原值），
     console.info 印統計，結果在 `window.__reportCacheMigrateReport`（只讀觀測點，不以 `__cloud` 開頭）。
   - 回滾開關：profit.js 開頭 `_LS_COMPRESS_WRITE` / `_LS_COMPRESS_MIGRATE` 改 false 再部署（讀取端照樣讀得懂已寫下的 LZ1）。
+- 蝦皮「📥 匯入調整建議」（2026-12-17，Kelly；profit.js `openAdjImport`，蝦皮四家＋測試通路工具列）：讀 Excel「全部」分頁的「編號」「廣告調整」「商品調整」三欄，匯進畫面選的這一期。
+  - 「（已處理）」、空白、這一期已打過的跳過（兩欄各自判斷；廣告含舊報表的 `r.note`）；對不到編號的列出來、不匯入；缺分頁／缺欄／編號重複／已封存／沒有報表 ⇒ 擋；檔名寫的通路或期別跟畫面不同 ⇒ 要勾「我確定要匯到『通路｜期別』」才能匯（檔名沒寫就不擋）；選「整月」只提醒。
+  - 🔴 沒有新的寫入路徑：一筆紀錄的內容只由 `_adjNewEntry` 產生（手打 `submitProfitNote` 共用），存檔走 `saveNotes`（`code` 可以是一串品號，一欄只存一次），只存本機＋標待同步，不自動同步。
+  - 🔴 `saveNotes` 本機寫失敗也會登記品號級 dirty，之後同步會把那些品號在雲端的舊紀錄當成刪除。所以整批存之前一定先 `_adjImpSpaceOk` 試寫（放不下 ⇒ 整批不寫、不登記），存完 `_adjImpVerify` 讀回、不對就 `_adjImpRestore` 還原。新增整批存調整的功能要照做。
+  - 重新整理前打的、還沒同步的調整，畫面是雲端版 ⇒ 擋下、請先同步（不然會被蓋掉）。這時要停在蝦皮那一期按同步，從 MOMO 頁同步不會帶廣告調整（既有行為）。
+  - 純函式 `ADJ-IMPORT-PURE-BEGIN/END`，node 測試 `scripts/adj-import.test.cjs`（手打路徑拿改版前 `38e4d26` 逐步比對 localStorage）。沒有新增雲端物件，本機防寫仍是 37／58。
 - 蝦皮報表持久 dirty 登記（#428 方案 A；開關 profit.js 開頭 `_REPORT_DIRTY_GATE`）：
   - **同步只推登記過的報表**：localStorage 有 ≠ 待推。登記是 `ec_report_dirty`＝`{ 報表 key: 存檔當下的 ts }`（沒有 ts 的舊報表記 0）；key 名含 dirty，一鍵釋出空間會自動保護。
   - **寫入**：只有 `lsSave` 登記，而且先登記再寫報表（報表寫不進去時登記還在）。

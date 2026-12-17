@@ -209,6 +209,13 @@ window.__profitTabHtml = `<div style="background:white;border:1px solid #e5e7eb;
       <div class="ana-modal-body" id="dist-modal-body" style="padding:20px;overflow-y:auto;max-height:72vh"></div>
     </div>
   </div>
+  <div class="ana-overlay" id="adjimp-overlay" onclick="if(event.target===this)closeAdjImport()">
+    <div class="ana-modal adjimp-modal">
+      <div class="ana-modal-hdr"><span>📥 匯入調整建議</span><button class="ana-close-btn" onclick="closeAdjImport()">✕</button></div>
+      <div class="ana-modal-body" id="adjimp-body"></div>
+      <div class="ana-modal-ftr" id="adjimp-foot"></div>
+    </div>
+  </div>
   <div class="ana-overlay" id="us-modal-overlay" onclick="if(event.target===this)closeUnsoldModal()">
     <div class="ana-modal us-modal">
       <div class="ana-modal-hdr"><span id="us-modal-title">🎯 零動銷</span><button class="ana-close-btn" onclick="closeUnsoldModal()">✕</button></div>
@@ -4855,6 +4862,7 @@ function shopHTML(shop){return`
       <div class="col-picker-wrap"><button class="col-pick-btn" onclick="openColPicker('${shop}',this)">☰ 欄位</button></div>
       <button class="col-pick-btn" onclick="openDistModal('${shop}')" style="margin-left:2px">📊 階層圖</button>
       <button class="col-pick-btn tagfx-btn" onclick="openTagFxModal('${shop}')">📈 標籤成效</button>
+      <button class="col-pick-btn adjimp-btn" onclick="openAdjImport('${shop}')" title="把 Excel 的廣告調整、商品調整匯進目前選的這一期">📥 匯入調整建議</button>
       ${['好麻吉','玩樂','森之旅','維克'].includes(shop)?`<button class="col-pick-btn us-btn" onclick="openUnsoldModal('${shop}')">🎯 零動銷</button>`:''}
       ${SPLIT_SHOPS.includes(shop)?`<button class="col-pick-btn" id="split-btn-${shop}" onclick="openSplitModal('${shop}')">⚖ 拆分試算</button>`:''}
     </div>
@@ -8651,7 +8659,8 @@ function saveNotes(shop,notes,code){
   //     這把 key 會有 key 級 dirty 但品號級是空的 → syncNotesMerge 的 (b) 會 throw，
   //     在同步彈窗明確報「沒有任何品號被登記」。猜品號、或退回整包覆蓋，才是災難。
   //     ⚠ 現行三個呼叫點（_pnmAddNote / _pnmEditNote / deleteProfitNote）全部都傳。
-  if(code!==undefined&&code!==null) _notesItemsDirtyAdd(k, code);
+  //   code 也可以是【一串品號】（2026-12-17「匯入調整建議」整批存一次用）：逐個登記，其餘跟單一品號走同一段程式。空陣列不要傳進來（等於沒登記品號）。
+  if(code!==undefined&&code!==null) (Array.isArray(code)?code:[code]).forEach(c=>_notesItemsDirtyAdd(k, c));
 
   let _lsOk=false, _lsErr=null;
   try{
@@ -8665,7 +8674,7 @@ function saveNotes(shop,notes,code){
   try{if(typeof Store!=='undefined'&&Store._profitMem)Store._profitMem[k]=notes;}catch{}
   // 寫入結果只用來決定「要不要通報使用者」，【不再決定要不要登記 dirty】——
   //   登記已經在上面做完了，理由見那一段。這裡剩下的唯一責任是「壞了要說」。
-  if(!_lsOk) _notifyNotesSaveFail(shop, code, _lsErr);
+  if(!_lsOk) _notifyNotesSaveFail(shop, Array.isArray(code)?code.length+' 個':code, _lsErr);
   // ══════ ⚠ 仍未完成的技術債（2026-09-03 更新：範圍縮小了，但沒有消失）══════
   //   本函式一次會寫 localStorage 三次：key 級 dirty（_notesDirtyAdd）、品號級 dirty
   //   （_notesItemsDirtyAdd）、主資料（上面那個 _lsOk 區塊）。三次各自獨立，沒有交易語意。
@@ -10046,6 +10055,25 @@ function renderPnmInsight(){
   wrap.style.display='';
   box.innerHTML=rows.join('');
 }
+// 今天（這台電腦的日期），調整紀錄用的 YYYY/MM/DD
+function _adjToday(){
+  const now=new Date();
+  return `${now.getFullYear()}/${String(now.getMonth()+1).padStart(2,'0')}/${String(now.getDate()).padStart(2,'0')}`;
+}
+// 一筆新的調整紀錄。手打（submitProfitNote）與「匯入調整建議」共用，兩邊的日期、期別、填寫人規則才不會分岔。
+function _adjNewEntry(shopKey,text){
+  const shop=shopKey.split('|')[0].replace('_growth','');
+  const _isG=shopKey.indexOf('_growth')>=0;
+  const _st=state[shop];
+  const _entry={date:_adjToday(),text:text};
+  if(_isG&&_st&&_st.curMonth&&_st.curHalf)_entry.period=`${_st.curMonth}|${_st.curHalf}`;
+  // 填寫人：登入帳號 username（v704 起建立後不可改、不重複），顯示時再查 ec.users 轉姓名。
+  //   取不到（未登入 / 空字串 / 只有空白）→【不加這個欄位】，不寫 ''：沒有 by ＝「未記錄」，與舊筆同一種狀態。
+  //   只在新增時寫；_pnmEditNote 只改 text、deleteProfitNote 只 splice，兩者都不碰 by（純 JSON 約束見 syncNotesMerge (d)）。
+  const _by=String(window.App?.currentUser?.username||'').trim();
+  if(_by)_entry.by=_by;
+  return _entry;
+}
 function submitProfitNote(){
   if(!_pnm)return;
   const inp=document.getElementById('pnm-inp');const v=inp?.value.trim();if(!v)return;
@@ -10053,22 +10081,11 @@ function submitProfitNote(){
   // 已封存期別唯讀（判準見 _notesWriteBlockReason）：擋在 getNotes 之前，什麼都不動 ——
   //   不關彈窗（closeProfitNoteModal 在下方）、不清輸入框（清值在 openNotePopup），使用者的字留在原地，只出 toast。
   { const _blk=_notesWriteBlockReason(shopKey); if(_blk){ if(typeof showToast==='function') showToast(_blk,'error',4000); return; } }
-  const now=new Date();
-  const today=`${now.getFullYear()}/${String(now.getMonth()+1).padStart(2,'0')}/${String(now.getDate()).padStart(2,'0')}`;
   const notes=getNotes(shopKey);
   if(!notes[code])notes[code]={adjustments:[]};
   if(typeof notes[code]==='string')notes[code]={adjustments:[{date:'',text:notes[code]}]};
   const shop=shopKey.split('|')[0].replace('_growth','');
-  const _isG=shopKey.indexOf('_growth')>=0;
-  const _st=state[shop];
-  const _entry={date:today,text:v};
-  if(_isG&&_st&&_st.curMonth&&_st.curHalf)_entry.period=`${_st.curMonth}|${_st.curHalf}`;
-  // 填寫人：登入帳號 username（v704 起建立後不可改、不重複），顯示時再查 ec.users 轉姓名。
-  //   取不到（未登入 / 空字串 / 只有空白）→【不加這個欄位】，不寫 ''：沒有 by ＝「未記錄」，與舊筆同一種狀態。
-  //   只在新增時寫；_pnmEditNote 只改 text、deleteProfitNote 只 splice，兩者都不碰 by（純 JSON 約束見 syncNotesMerge (d)）。
-  const _by=String(window.App?.currentUser?.username||'').trim();
-  if(_by)_entry.by=_by;
-  notes[code].adjustments.push(_entry);
+  notes[code].adjustments.push(_adjNewEntry(shopKey,v));
   saveNotes(shopKey,notes,code);
   closeProfitNoteModal();
   applyFilters(shop,{keepScroll:true});
@@ -36134,6 +36151,255 @@ function _stCellSync(shop){
   if(c)c.innerHTML=v.chip;
   if(v.cellTitle)cell.setAttribute('title',v.cellTitle);else cell.removeAttribute('title');
 }
+// ══════ 「📥 匯入調整建議」（2026-12-17，Kelly；蝦皮四家＋測試通路）══════
+//   Excel 的「全部」分頁 → 目前畫面這一期的「廣告調整」「商品調整」。只用三欄（編號、廣告調整、商品調整），其他欄一律不讀。
+//   🔴 沒有新的寫入路徑：紀錄內容走 _adjNewEntry（跟手打同一支）、存檔走 saveNotes（一欄一次、帶一串品號），只存本機＋標待同步，
+//     使用者自己按「☁ 同步雲端」。
+//   🔴 存之前先過 _adjImpSpaceOk：saveNotes 是「本機沒寫進去也照樣登記待同步」，幾百個品號一起登記、本機卻沒資料時，
+//     同步會走 momoMergeByKey 的刪除分支，把這些品號在雲端的舊紀錄刪掉。放不下 ⇒ 整批不寫、什麼都不登記。
+//     存完再逐把讀回（_adjImpVerify），不對就整批還原（_adjImpRestore）。
+// ADJ-IMPORT-PURE-BEGIN
+const ADJ_IMP_SHEET='全部';
+const ADJ_IMP_COLS=['編號','廣告調整','商品調整'];
+// 一格文字：跟在輸入框裡打字一樣是單行、去前後空白
+function adjImpText(v){ return String(v==null?'':v).replace(/[\r\n]+/g,' ').trim(); }
+function adjImpIsDone(t){ return /^[（(]\s*已處理\s*[）)]$/.test(t); }
+// rows＝sheet_to_json(header:1)。回 { ok, problem, items:[{code,ads,growth}], noCode:[列號] }
+function adjImpParse(rows){
+  const list=Array.isArray(rows)?rows:[];
+  let hi=-1,idx=null;
+  for(let i=0;i<Math.min(10,list.length);i++){
+    const h=(list[i]||[]).map(adjImpText), p=ADJ_IMP_COLS.map(c=>h.indexOf(c));
+    if(p.every(x=>x>=0)){ hi=i; idx=p; break; }
+  }
+  if(hi<0) return {ok:false,problem:'「'+ADJ_IMP_SHEET+'」分頁找不到「編號」「廣告調整」「商品調整」三個欄名。'};
+  const items=[],noCode=[],seen=new Set(),dup=new Set();
+  for(let i=hi+1;i<list.length;i++){
+    const r=list[i]||[], code=adjImpText(r[idx[0]]), ads=adjImpText(r[idx[1]]), growth=adjImpText(r[idx[2]]);
+    if(!code){ if(ads||growth) noCode.push(i+1); continue; }
+    if(seen.has(code)) dup.add(code);
+    seen.add(code);
+    items.push({code,ads,growth});
+  }
+  if(dup.size) return {ok:false,problem:'有 '+dup.size+' 個編號重複出現，分不出要用哪一列：'+[...dup].slice(0,20).join('、')};
+  if(!items.length) return {ok:false,problem:'「'+ADJ_IMP_SHEET+'」分頁沒有資料。'};
+  return {ok:true,problem:'',items,noCode};
+}
+// has＝{ code(c) 這一期報表有沒有這個編號, ads(c) / growth(c) 這一期打過沒有 }。兩欄各自判斷；對不到的編號兩欄都不算。
+function adjImpPlan(items,has){
+  const col=()=>({imp:[],had:[],done:[],blank:[]});
+  const out={ads:col(),growth:col(),miss:[]};
+  (items||[]).forEach(it=>{
+    if(!has.code(it.code)){ out.miss.push(it.code); return; }
+    ['ads','growth'].forEach(k=>{
+      const t=it[k], c=out[k];
+      if(!t) c.blank.push(it.code);
+      else if(adjImpIsDone(t)) c.done.push(it.code);
+      else if(has[k](it.code)) c.had.push(it.code);
+      else c.imp.push({code:it.code,text:t});
+    });
+  });
+  return out;
+}
+// 檔名寫的通路／月份／半月跟畫面不同 ⇒ 回提醒文字，預覽要勾「我確定要匯到…」才能匯入；檔名沒寫就不比（不擋）
+function adjImpNameWarn(fileName,shop,month,half,shops){
+  const n=String(fileName||''), bad=[];
+  const named=(shops||[]).filter(s=>n.includes(s));
+  if(named.length&&!named.includes(shop)) bad.push(named.join('、'));
+  const m=/(\d{1,2})\s*月\s*(上半|下半)?/.exec(n);
+  if(m){
+    const h=m[2]==='上半'?'first':m[2]==='下半'?'second':'';
+    if(+m[1]!==+String(month||'').slice(5,7)||(h&&h!==half)) bad.push(m[1]+'月'+(m[2]?m[2]+'月':''));
+  }
+  return bad.length?'檔名寫的是「'+bad.join(' ')+'」，跟畫面選的不一樣，請確認沒有選錯。':'';
+}
+// ADJ-IMPORT-PURE-END
+const _adjImp={shop:'',file:'',items:null,noCode:[],plan:null,sig:'',seq:0};
+const _ADJ_IMP_PROBE='__adjimp_probe';
+const _adjImpOverlay=()=>document.getElementById('adjimp-overlay');
+const _adjImpSig=p=>JSON.stringify(p);
+function _adjImpKeys(shop){
+  const s=state[shop];
+  return {ads:shop+'|'+s.curMonth+'|'+s.curHalf, growth:shop+'_growth'};
+}
+function _adjImpPeriodLabel(shop){
+  const s=state[shop], p=(s.curMonth||'—')+' '+_halfLabel(s.curHalf);
+  return shop===TEST_SHOP_ID ? (s.curStart||'—')+' ～ '+(s.curEnd||'—') : p;
+}
+// 這一期不能匯入的原因（'' ＝可以）。開窗與按確認時都問一次。
+function _adjImpBlock(shop){
+  const s=state[shop];
+  if(!s||!s._built||!s._built.length) return '這一期還沒有報表，請先選有報表的期間。';
+  if(!s.curMonth||!s.curHalf) return '還沒選月份與上下半月。';
+  if(typeof window.__profitDocReady==='function'&&!window.__profitDocReady()) return _NOTES_BLOCK_LOADING;   // app/profit 還沒到：看不出哪些打過
+  const ks=_adjImpKeys(shop);
+  const b=_notesWriteBlockReason(ks.ads)||_notesWriteBlockReason(ks.growth);
+  if(b) return b;
+  if(_notesItemsDirtyGet()===null) return '這台電腦的待同步登記損毀，匯入後會同步不了，請通知 Keani。';
+  // 重新整理前打的、還沒同步的調整：記憶體是雲端版、本機才有那幾筆。這時匯入會把它們蓋掉 ⇒ 先請使用者同步。
+  for(const sk of [ks.ads,ks.growth]){
+    const k='ec_notes|'+sk;
+    if(!_notesIsDirty(k)) continue;
+    const loc=readNotesForPush(k)||{}, mem=getNotes(sk);
+    if(_notesItemsDirtyGet(k).some(c=>_momoStableStr(loc[c])!==_momoStableStr(mem[c]))) return '這台電腦有重新整理前打的調整還沒同步，請先按「☁ 同步雲端」再匯入，免得那幾筆被蓋掉。';
+  }
+  return '';
+}
+function _adjImpNameWarnNow(){
+  const s=state[_adjImp.shop];
+  return adjImpNameWarn(_adjImp.file,_adjImp.shop,s.curMonth,s.curHalf,_US_SHOPS);
+}
+function _adjImpBuildPlan(shop,items){
+  const s=state[shop], ks=_adjImpKeys(shop), ads=getNotes(ks.ads), gr=getNotes(ks.growth);
+  const rows=new Map(s._built.map(r=>[String(r.code),r]));   // 全部商品，不看畫面的搜尋／篩選
+  const filled=a=>!!(a&&String(a.text||'').trim());
+  return adjImpPlan(items,{
+    code:c=>rows.has(c),
+    ads:c=>((ads[c]&&ads[c].adjustments)||[]).some(filled)||!!String((rows.get(c)||{}).note||'').trim(),   // 舊報表的 note 也畫在廣告調整格，一樣算打過
+    growth:c=>((gr[c]&&gr[c].adjustments)||[]).some(a=>filled(a)&&_inGrowthPeriod(a,s.curMonth,s.curHalf)),
+  });
+}
+function openAdjImport(shop){
+  if(_roSyncBlocked('openAdjImport')) return;
+  const ov=_adjImpOverlay(); if(!ov||!state[shop]) return;
+  _adjImp.shop=shop; _adjImp.file=''; _adjImp.items=null; _adjImp.noCode=[]; _adjImp.plan=null; _adjImp.sig=''; _adjImp.seq++;
+  ov.classList.add('open');
+  _adjImpRender();
+}
+function closeAdjImport(){
+  _adjImp.seq++; _adjImp.items=null; _adjImp.plan=null;
+  _adjImpOverlay()?.classList.remove('open');
+}
+async function onAdjImportFile(e){
+  const inp=e.target, f=inp.files&&inp.files[0]; if(!f) return;
+  const seq=++_adjImp.seq;
+  _adjImp.file=f.name; _adjImp.items=null; _adjImp.plan=null;
+  let parsed;
+  try{
+    const wb=XLSX.read(new Uint8Array(await f.arrayBuffer()),{type:'array'});
+    parsed=wb.SheetNames.includes(ADJ_IMP_SHEET)
+      ? adjImpParse(XLSX.utils.sheet_to_json(wb.Sheets[ADJ_IMP_SHEET],{header:1,defval:''}))
+      : {ok:false,problem:'這個檔案沒有「'+ADJ_IMP_SHEET+'」分頁。'};
+  }catch(err){ console.error('[匯入調整建議] 讀檔失敗',err); parsed={ok:false,problem:'檔案讀不出來，請確認是 Excel 檔（.xlsx）。'}; }
+  if(seq!==_adjImp.seq) return;   // 讀檔期間關窗或又選了別的檔
+  try{ inp.value=''; }catch{}
+  if(!parsed.ok){ _adjImpRender({err:parsed.problem}); return; }
+  _adjImp.items=parsed.items; _adjImp.noCode=parsed.noCode;
+  _adjImpPreview();
+}
+function _adjImpPreview(msg){
+  const b=_adjImpBlock(_adjImp.shop);
+  if(b){ _adjImp.plan=null; _adjImpRender({err:b}); return; }
+  _adjImp.plan=_adjImpBuildPlan(_adjImp.shop,_adjImp.items);
+  _adjImp.sig=_adjImpPeriodLabel(_adjImp.shop)+_adjImpSig(_adjImp.plan);
+  _adjImpRender(msg?{warn:msg}:null);
+}
+function _adjImpRender(m){
+  const body=document.getElementById('adjimp-body'), foot=document.getElementById('adjimp-foot'); if(!body||!foot) return;
+  const e=escapeHtmlLike, shop=_adjImp.shop, s=state[shop], p=_adjImp.plan; m=m||{};
+  const u=window.App&&App.currentUser, who=u?((u.name||u.displayName||u.username||'')+''):'';
+  const box=(cls,t)=>t?`<div class="adjimp-msg ${cls}">${e(t)}</div>`:'';
+  const block=m.err||m.done?'':_adjImpBlock(shop);
+  let h=`<div class="adjimp-to">匯入到：${e(shop)}｜${e(_adjImpPeriodLabel(shop))}</div>`;
+  if(shop===TEST_SHOP_ID) h+=`<div class="adjimp-note">測試通路的調整不分起訖日，跟手打一樣存在「${e(s.curMonth+' '+_halfLabel(s.curHalf))}」。</div>`;
+  if(m.done){
+    body.innerHTML=h+`<div class="adjimp-msg is-ok">${e(m.done)}</div><div class="adjimp-note">還沒上雲：請馬上按「☁ 同步雲端」，中間不要重新整理、不要切換期別。</div>`;
+    foot.innerHTML='<button class="gen-btn" onclick="closeAdjImport()">知道了</button>';
+    return;
+  }
+  h+=`<label class="adjimp-file"><span class="adjimp-file-btn">${_adjImp.file?'換一個檔案':'選擇 Excel'}</span><input type="file" accept=".xlsx,.xls" onchange="onAdjImportFile(event)"><span class="adjimp-file-name">${e(_adjImp.file||'只讀「全部」分頁的「編號」「廣告調整」「商品調整」三欄')}</span></label>`;
+  h+=box('is-err',m.err||block)+box('is-warn',m.warn);
+  if(m.space) h+=`<div class="adjimp-msg is-err"><b>這台電腦的儲存空間不夠，這次沒有匯入。</b><br>什麼都沒寫，也沒有列入待同步。請依序做：
+    <ol><li>先關掉這個視窗，按一次「☁ 同步雲端」，把還沒上雲的推上去。</li><li>按下面的「釋出空間」，再按左下角卡片的按鈕清理。</li><li>回來重新匯入。還是不行就通知 Keani。</li></ol>
+    <button class="adjimp-link" onclick="adjImpFreeSpace()">釋出空間</button></div>`;
+  let n=0;
+  if(p){
+    n=p.ads.imp.length+p.growth.imp.length;
+    const nw=_adjImpNameWarnNow();
+    if(nw) h+=`<div class="adjimp-msg is-warn">${e(nw)}${n?`<label class="adjimp-sure"><input type="checkbox" id="adjimp-sure">我確定要匯到『${e(shop)}｜${e(_adjImpPeriodLabel(shop))}』</label>`:''}</div>`;
+    if(s.curHalf==='full'&&shop!==TEST_SHOP_ID) h+=box('is-warn','現在選的是「整月」。整月和上下半月是分開的紀錄，上半月、下半月打過的在這裡不算打過。');
+    const tr=(l,c)=>`<tr><th scope="row">${l}</th><td class="adjimp-n">${c.imp.length}</td><td>${c.had.length}</td><td>${c.done.length}</td><td>${c.blank.length}</td></tr>`;
+    h+=`<table class="adjimp-tbl"><thead><tr><th></th><th>會匯入</th><th>這期已打過，跳過</th><th>（已處理），跳過</th><th>空白，跳過</th></tr></thead><tbody>${tr('廣告調整',p.ads)}${tr('商品調整',p.growth)}</tbody></table>`;
+    const li=(l,a)=>a.length?`<details class="adjimp-li"><summary>${l} ${a.length} 筆</summary><div>${a.map(e).join('、')}</div></details>`:'';
+    h+=p.miss.length?`<div class="adjimp-msg is-warn">對不到編號 ${p.miss.length} 筆（這一期報表沒有，不會匯入）：${p.miss.map(e).join('、')}</div>`:'<div class="adjimp-note">對不到編號 0 筆</div>';
+    if(_adjImp.noCode.length) h+=box('is-warn','有 '+_adjImp.noCode.length+' 列沒有編號，不會匯入（Excel 第 '+_adjImp.noCode.slice(0,20).join('、')+' 列）');
+    h+=li('廣告調整已打過',p.ads.had)+li('商品調整已打過',p.growth.had);
+    h+=`<div class="adjimp-note">檔案共 ${_adjImp.items.length} 個編號。記錄人：${e(who||'未登入')}，日期：${e(_adjToday())}（工作日誌會算在這個人身上）。</div>`;
+    if(!n) h+=box('is-warn','沒有需要匯入的調整。');
+  }
+  body.innerHTML=h;
+  foot.innerHTML=`<button class="adjimp-cancel" onclick="closeAdjImport()">取消</button><button class="gen-btn" onclick="confirmAdjImport()"${p&&n?'':' disabled'}>${p&&n?'確認匯入 '+n+' 筆':'確認匯入'}</button>`;
+}
+function adjImpFreeSpace(){
+  closeAdjImport();
+  if(typeof window.__lsSpaceCheck==='function') window.__lsSpaceCheck({ratio:0,ignoreDay:true});   // 叫出既有的「釋出空間」卡片
+}
+// 試寫：放得下「兩把資料變大的量＋兩份待同步登記＋餘裕」才算夠。只寫一把暫時的 key，量完就刪。
+function _adjImpSpaceOk(writes){
+  let need=20*1024;   // 餘裕
+  writes.forEach(w=>{
+    const k='ec_notes|'+w.sk, old=localStorage.getItem(k);
+    need+=Math.max(0,JSON.stringify(w.notes).length-(old===null?-k.length:old.length));
+    need+=k.length*2+JSON.stringify(w.codes).length+20;
+  });
+  const v='試'.repeat(need);
+  let ok=false;
+  try{ localStorage.setItem(_ADJ_IMP_PROBE,v); ok=localStorage.getItem(_ADJ_IMP_PROBE)===v; }catch{ ok=false; }
+  try{ localStorage.removeItem(_ADJ_IMP_PROBE); }catch{}
+  if(!ok) console.warn('[匯入調整建議] 本機空間不足：需要約 '+Math.ceil(need/1024)+' KB，整批沒有寫入');
+  return ok;
+}
+function _adjImpSnapshot(writes){
+  const ls=[...writes.map(w=>'ec_notes|'+w.sk),_NOTES_DIRTY_LS,_NOTES_ITEMS_DIRTY_LS].map(k=>[k,localStorage.getItem(k)]);
+  const mem=writes.map(w=>{ const k='ec_notes|'+w.sk, o=Store._profitMem||{}; return [k,Object.prototype.hasOwnProperty.call(o,k),o[k],_pendingSyncKeys.has(k)]; });
+  return {ls,mem};
+}
+function _adjImpRestore(snap){
+  let ok=true;
+  snap.ls.forEach(([k,v])=>{ try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v); if(localStorage.getItem(k)!==v) ok=false; }catch{ ok=false; } });
+  snap.mem.forEach(([k,had,v,pend])=>{ if(Store._profitMem){ if(had) Store._profitMem[k]=v; else delete Store._profitMem[k]; } if(!pend) _pendingSyncKeys.delete(k); });
+  return ok;
+}
+function _adjImpVerify(w){
+  const k='ec_notes|'+w.sk;
+  try{
+    if(localStorage.getItem(k)!==JSON.stringify(w.notes)||!_notesIsDirty(k)) return false;
+    const d=new Set(_notesItemsDirtyGet(k)||[]);
+    return w.codes.every(c=>d.has(c));
+  }catch{ return false; }
+}
+function confirmAdjImport(){
+  if(_roSyncBlocked('confirmAdjImport')) return;
+  const shop=_adjImp.shop; if(!_adjImp.plan||!_adjImp.items) return;
+  const b=_adjImpBlock(shop); if(b){ _adjImp.plan=null; _adjImpRender({err:b}); return; }
+  const plan=_adjImpBuildPlan(shop,_adjImp.items);
+  if(_adjImpPeriodLabel(shop)+_adjImpSig(plan)!==_adjImp.sig){ _adjImpPreview('預覽之後資料有變，上面是重新算過的數字，請看過再按一次。'); return; }
+  if(_adjImpNameWarnNow()&&!document.getElementById('adjimp-sure')?.checked){ showToast('檔名跟畫面選的不一樣，請先勾選「我確定要匯到…」再匯入','error',4000); return; }
+  const ks=_adjImpKeys(shop), writes=[];
+  [[ks.ads,plan.ads.imp],[ks.growth,plan.growth.imp]].forEach(([sk,imp])=>{
+    if(!imp.length) return;
+    const notes=getNotes(sk);
+    imp.forEach(x=>{ if(!notes[x.code]) notes[x.code]={adjustments:[]}; if(!Array.isArray(notes[x.code].adjustments)) notes[x.code].adjustments=[]; notes[x.code].adjustments.push(_adjNewEntry(sk,x.text)); });
+    writes.push({sk,notes,codes:imp.map(x=>x.code)});
+  });
+  if(!writes.length) return;
+  if(!_adjImpSpaceOk(writes)){ _adjImpRender({space:true}); return; }
+  const snap=_adjImpSnapshot(writes);
+  writes.forEach(w=>saveNotes(w.sk,w.notes,w.codes));
+  if(!writes.every(_adjImpVerify)){
+    const back=_adjImpRestore(snap);
+    _showSyncBtn(shop); applyFilters(shop,{keepScroll:true});
+    console.error('[匯入調整建議] 存檔後讀回不一致，已'+(back?'':'嘗試（未完全成功）')+'還原');
+    if(back) _adjImpRender({space:true});
+    else _adjImpRender({err:'沒有存成功，而且沒辦法完全還原。請先不要按「☁ 同步雲端」，馬上通知 Keani。'});
+    return;
+  }
+  applyFilters(shop,{keepScroll:true});
+  const done='已匯入這台電腦：廣告調整 '+plan.ads.imp.length+' 筆、商品調整 '+plan.growth.imp.length+' 筆。';
+  _adjImp.plan=null; _adjImp.items=null;
+  _adjImpRender({done});
+}
+
 // ══════ 「🎯 零動銷」彈窗（蝦皮四家；塊 A，2026-11-09 上線時叫「在架沒賣」，2026-11-10 改名；MOMO 版見 openZeroSalesModal）══════
 //   列出「在架但這個月沒賣出」的商品，給老闆救動銷率用。
 //   🔴 純讀取：不寫雲端、不寫 localStorage、不進 built / lsSave / 推送；也不碰 _stCache（頂端動銷率格照舊）。
@@ -37540,6 +37806,7 @@ Object.assign(window, {
   openTestShopHelp,closeTestShopHelp,    // 測試通路期間列 ⓘ 與彈窗關閉鈕的 inline onclick 用，缺了會 ReferenceError、按鈕靜默失效
   openKpiCmpHelp,closeKpiCmpHelp,        // 頂端「ⓘ 比較基準」+ 表頭三顆 ? + 彈窗關閉鈕的 inline onclick 用，同上
   openDeleteFileModal,openDistModal,openFilter,openGrowthSettings,openNotePopup,openUnmatchedModal,
+  openAdjImport,closeAdjImport,onAdjImportFile,confirmAdjImport,adjImpFreeSpace,   // 匯入調整建議（2026-12-17）
   openTagFxModal,closeTagFxModal,setTagFxMode,toggleTagFxExpand,tagFxJump,   // 標籤成效彈窗的 inline onclick 用，缺了會 ReferenceError、按鈕靜默失效
   openTestSettings,closeTestSettings,addTestDraftCond,removeTestDraftCond,deleteTestDraftRule,addTestDraftRule,saveTestSettings,
   openUploadModal,outsideClick,parseAdsCsv,patchRow,pill,readGrowthNewConds,readNewConds,

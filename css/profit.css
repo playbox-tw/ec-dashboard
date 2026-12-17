@@ -2247,6 +2247,34 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .nar-act button:focus-visible,.nar-all button:focus-visible,.nar-ask-f button:focus-visible,.nar-x:focus-visible{outline:3px solid #a5b4fc;outline-offset:2px;}
 @media (max-width:640px){ .nar-tbl thead{display:none;} .nar-tbl td,.nar-tbl td.nar-shop,.nar-tbl td.nar-act{display:block;width:auto;border:0;padding:4px 0;text-align:left;} .nar-tbl tr{display:block;border-bottom:1px solid #f3f4f6;padding:6px 0;} .nar-act button:first-child{margin-left:0;} .nar-all{justify-content:flex-start;} .nar-all button:first-child{margin-left:0;} }
 
+/* ── 匯入調整建議彈窗（adjimp，js/profit.js 的 openAdjImport / _adjImpRender）── 外殼沿用 .ana-overlay / .ana-modal */
+.adjimp-btn{margin-left:2px;}
+.adjimp-modal{width:680px;max-width:96vw;}
+.adjimp-to{font-size:20px;font-weight:700;color:var(--text);}
+.adjimp-note{margin-top:10px;font-size:13px;line-height:1.6;color:var(--text-muted);}
+.adjimp-file{display:flex;align-items:center;gap:10px;margin-top:14px;cursor:pointer;}
+.adjimp-file input{position:absolute;width:1px;height:1px;opacity:0;}
+.adjimp-file-btn{flex:none;padding:7px 14px;border:1px solid var(--primary);border-radius:var(--radius-sm);color:var(--primary);font-size:13px;font-weight:600;}
+.adjimp-file:focus-within .adjimp-file-btn{outline:3px solid var(--info-soft);outline-offset:1px;}
+.adjimp-file-name{min-width:0;font-size:13px;color:var(--text-muted);overflow-wrap:anywhere;}
+.adjimp-msg{margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);font-size:13px;line-height:1.7;color:var(--text);overflow-wrap:anywhere;}
+.adjimp-msg.is-warn{background:var(--warn-soft);}
+.adjimp-msg.is-err{background:var(--danger-soft);}
+.adjimp-msg.is-ok{background:var(--success-soft);font-size:15px;font-weight:700;}
+.adjimp-sure{display:flex;align-items:center;gap:8px;margin-top:8px;font-weight:700;cursor:pointer;}
+.adjimp-sure input{width:16px;height:16px;flex:none;}
+.adjimp-msg ol{margin:6px 0 8px;padding-left:20px;}
+.adjimp-link{padding:5px 12px;border:1px solid var(--danger);border-radius:var(--radius-sm);background:var(--surface);color:var(--danger);font-size:13px;cursor:pointer;}
+.adjimp-tbl{width:100%;margin-top:14px;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;}
+.adjimp-tbl th,.adjimp-tbl td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:normal;color:var(--text);background:var(--surface);}
+.adjimp-tbl thead th{font-size:12px;font-weight:600;color:var(--text-muted);}
+.adjimp-tbl tbody th{text-align:left;font-weight:600;}
+.adjimp-tbl td.adjimp-n{font-size:20px;font-weight:700;color:var(--primary);}
+.adjimp-li{margin-top:8px;font-size:13px;color:var(--text);}
+.adjimp-li summary{cursor:pointer;color:var(--text-muted);}
+.adjimp-li div{margin-top:4px;line-height:1.7;overflow-wrap:anywhere;}
+.adjimp-cancel{padding:9px 16px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);font-size:13px;cursor:pointer;}
+
 /* ── 零動銷彈窗（us，原名在架沒賣；蝦皮 js/profit.js 的 openUnsoldModal / _usRender，MOMO 的 openZeroSalesModal / _mzRender 共用）──
    沿用 .ana-overlay / .ana-modal 外殼，表格寫法照 .tagfx-table；全部走 :root 變數。 */
 .us-btn{margin-left:2px;}
