@@ -14,7 +14,11 @@ param(
   [string]$DownloadsDir = ''   # 測試用：指定要看的下載資料夾（不填＝舊系統設定的 sourceDir 或 Windows 的下載資料夾）
 )
 $ErrorActionPreference = 'Stop'
-$HelperVer = 1
+$HelperVer = 2
+# 搬家要讀的舊檔（＝js/purchase.js poBuildFromOld 用到的：母表、叫貨紀錄、商品列表、1688 訂單、倍率紀錄、PO_KV_FILES；叫貨單 sheets/*.json 另外列）
+$OldDataFiles = @('map1688.json', 'master_edits.json', 'orderlog.json', 'items.json', 'orders1688.tsv', 'settings-history.log',
+  'settings.json', 'overrides.json', 'seller_ww.json', 'offercheck.json', 'offer_skus_known.json', 'confirmed.json', 'orderinfo.json',
+  'check_todo.json', 'bo_sync.json', 'newpicks.json', 'backoffice_master.json')
 $Root = $OldRoot                         # zhixia.ps1、每日知蝦.ps1 用 $Root／$DataDir 找舊系統的檔案
 $DataDir = Join-Path $OldRoot 'data'
 $Utf8 = New-Object Text.UTF8Encoding($false)
@@ -185,6 +189,20 @@ function Invoke-Route([string]$method, [string]$path, [string]$query, [string]$b
       if ($n -notmatch '各倉_商品列表' -or $n -notmatch '\.xlsx$' -or $n -match '[\\/:]|\.\.') { throw '檔名不對' }
       $p = Join-Path (Get-DownloadsDir) $n; if (-not (Test-Path -LiteralPath $p)) { throw "下載資料夾找不到 $n" }
       return @{ bytes = [IO.File]::ReadAllBytes($p); type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+    }
+    # ---------- 搬家用：把舊叫貨系統 data 資料夾裡要搬的檔案交給儀表板（__poImportOld），只讀、只限這份清單 ----------
+    '^GET /h/olddata/list$' {
+      $dd = Join-Path $OldRoot 'data'
+      $names = @($OldDataFiles | Where-Object { Test-Path -LiteralPath (Join-Path $dd $_) -PathType Leaf })
+      $names += @(Get-ChildItem -LiteralPath (Join-Path $dd 'sheets') -Filter '*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[0-9_]+\.json$' } | ForEach-Object { 'sheets/' + $_.Name })
+      return @{ json = [ordered]@{ ok = $true; files = $names } }
+    }
+    '^GET /h/olddata/file$' {
+      $n = ''; if ($query -match '(?:^|&)name=([^&]*)') { $n = [Uri]::UnescapeDataString($Matches[1]) }
+      if (-not (($OldDataFiles -contains $n) -or ($n -match '^sheets/[0-9_]+\.json$'))) { throw '不是要搬的檔案' }
+      $p = Join-Path (Join-Path $OldRoot 'data') $n; if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ json = [ordered]@{ error = "找不到 $n" }; code = 404 } }
+      Write-Log "搬家讀檔：$n"
+      return @{ bytes = [IO.File]::ReadAllBytes($p); type = 'text/plain; charset=utf-8' }
     }
     '^GET /h/marks/png/(\d{10,})$' {
       $order = $Matches[1]
