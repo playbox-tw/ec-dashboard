@@ -1848,6 +1848,55 @@ try {
     writePaths: (pairs) => kpiWriteTo(invDocRef, pairs).then(() => ({ ok: true })),
   };
 
+  // ============== 叫貨系統 po_* collections（2026-12 從本機叫貨系統搬進來，docs/plan-purchase-order.md） ==============
+  //   collection 只准 PO_COLS 這幾個（其他一律丟錯，不可能寫到別的資料）；形狀見 js/pages/purchase.js 開頭註解。
+  //   這裡只建物件、不訂閱：進「採購 → 叫貨」頁才訂閱（purchase.js _poEnsureSubs）。開站不多讀任何東西。
+  //   ⚠ 讀取名稱只能叫 getDoc / subscribe（防護碼與唯讀守衛的讀取白名單是字串比對）。
+  //   寫入：writePaths（逐格 FieldPath，同 kpiWriteTo）、putDocs（writeBatch 整份覆蓋，一次 ≤ 400 份；只給匯入／新批次用）。
+  //   寫入成功回 { ok:true }；被唯讀守衛 / 本機防護換成 no-op 時回 undefined → 呼叫端一律 r && r.ok，再讀回比對。
+  //   ⚠ 新增這顆後本機防護物件數 +1、寫入方法 +2（writePaths、putDocs）；keani 的 nowrite.txt 與備份 COLS 要補 po_*。
+  const PO_COLS = new Set(['po_master', 'po_orderlog', 'po_items', 'po_settings', 'po_orders1688', 'po_backoffice', 'po_misc']);
+  const poRef = (col, id) => {
+    if (!PO_COLS.has(col)) throw new Error('叫貨系統：不允許的 collection ' + col);
+    if (typeof id !== 'string' || !id || id.includes('/')) throw new Error('叫貨系統：文件 id 不合法 ' + id);
+    return doc(db, col, id);
+  };
+  window.__cloudPurchase = {
+    DELETE: KPI_DELETE,
+    TS: KPI_TS,
+    COLS: [...PO_COLS],
+    // getDoc(col, id[, 'server']) → { exists, data, fromCache }
+    getDoc: async (col, id, mode) => {
+      const ref = poRef(col, id);
+      const snap = mode === 'server' ? await getDocFromServer(ref) : await getDoc(ref);
+      return { exists: snap.exists(), data: snap.exists() ? (snap.data() || {}) : null, fromCache: !!(snap.metadata && snap.metadata.fromCache) };
+    },
+    // subscribe(col, id, cb, onErr)：id 有值＝單一文件 cb(data|null, {fromCache})；id 為 null＝整個 collection cb({id:data}, {fromCache})
+    subscribe: (col, id, cb, onErr) => {
+      if (id) {
+        return onSnapshot(poRef(col, id), { includeMetadataChanges: true },
+          snap => cb(snap.exists() ? (snap.data() || {}) : null, { fromCache: !!(snap.metadata && snap.metadata.fromCache) }), onErr);
+      }
+      if (!PO_COLS.has(col)) throw new Error('叫貨系統：不允許的 collection ' + col);
+      return onSnapshot(collection(db, col), { includeMetadataChanges: true }, qs => {
+        const out = {};
+        qs.forEach(d => { out[d.id] = d.data() || {}; });
+        cb(out, { fromCache: !!(qs.metadata && qs.metadata.fromCache) });
+      }, onErr);
+    },
+    writePaths: (col, id, pairs) => kpiWriteTo(poRef(col, id), pairs).then(() => ({ ok: true })),
+    // putDocs([{col, id, data}])：整份覆蓋；超過 400 份分批（每批各自原子）
+    putDocs: async (list) => {
+      if (!Array.isArray(list) || !list.length) return { ok: true, n: 0 };
+      for (let i = 0; i < list.length; i += 400) {
+        const b = writeBatch(db);
+        list.slice(i, i + 400).forEach(x => b.set(poRef(x.col, x.id), kpiVal(x.data)));
+        await b.commit();
+      }
+      return { ok: true, n: list.length };
+    },
+  };
+
   // ============== 通路健檢評分標準 app/health_rules（依月份適用的版本清單，逐格 FieldPath 寫入） ==============
   //   結構：{ schema:1, versions:{ 'YYYY-MM':{ from:'YYYY-MM', items:{…}, note, by, byName, at } } }（js/pages/health.js healthRulesForMonth 讀）。
   //   不放 app/main：理由同 app/inventory。這裡只建物件、不訂閱：進健檢頁才訂閱（health.js _hlRulesEnsureSub）。

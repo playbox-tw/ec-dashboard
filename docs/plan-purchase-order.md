@@ -34,23 +34,24 @@
 
 本機小幫手 = 舊 `server.ps1` 瘦身版，只留上面幾件事，不再提供畫面。
 
-## 2. Firestore 資料結構（全部新 collection，不放 `app/main`）
+## 2. Firestore 資料結構（P1 已實作，js/purchase.js 開頭註解為準）
 
-單一文件上限 1 MB，所以大檔一律拆。前綴 `po_` 代表採購叫貨。
+| collection / doc | 內容 |
+|---|---|
+| `po_master/s00…s15` | 商品母表，依條碼雜湊分 16 片：`{map, edits, loc, wh, names}`；有效值＝map 套 edits（同舊系統），改母表只寫 `['edits',條碼,欄位]` |
+| `po_orderlog/{批次}` | 叫貨紀錄一批一份：`{batch, at, rows:{列id:{…, seq}}}`，改一列只寫 `['rows',id,欄位]` |
+| `po_items/meta`、`po_items/s0…` | 目前匯入的商品列表（每次匯入整批換） |
+| `po_misc/{key}`（太大自動切 `{key}~i`、單一大欄位另存 `{key}.{欄位}`） | 其他舊檔：settings、overrides、mapmeta、seller_ww、offercheck、offer_skus_known、confirmed、orderinfo、check_todo、bo_sync、newpicks、backoffice_master、orders1688（字串陣列） |
 
-| collection / doc | 拆法 | 說明 |
-|---|---|---|
-| `po_master/{字首}` | 依條碼第一個字母拆（A…J 等），每份 < 1 MB | 母表＝map1688 套上 edits 後的有效值；每筆帶 `updatedAt/updatedBy` |
-| `po_orderlog/{批次}` | 一批一份 | 叫貨紀錄；書籤回填單號、倉儲後台、麥頭狀態都改這裡 |
-| `po_items/current_{n}` | 依大小切片 | 目前匯入的商品列表 |
-| `po_orders1688/{YYYY-MM}` | 一月一份 | 1688 訂單歷史（比對、母表檢查用） |
-| `po_settings/main` | 一份 | 倍率、叫貨參數 |
-| `po_backoffice/master_{n}` | 切片 | 倉儲後台主檔副本 |
-| `po_offercheck/{offer}` 或切片 | 待定 | SKU 庫存檢查 |
-| `po_newpick/*`、`po_zhixia/*` | 依日期 | 小幫手寫入、網頁唯讀顯示 |
+實測（2026-12-17，離線假資料庫）：舊資料 → 82 份文件、約 10 MB，最大一份 696 KB；寫入後逐份讀回、逐檔比對舊檔內容 100% 相同。
+⚠ orderinfo（收貨倉的聯絡人、電話、地址）也會在雲端，Jessica 已接受資料公開。
 
-- 雲端物件依規範只在 `js/firebase.js` 新增一個 `window.__cloudPurchase`（讀：訂閱／getDoc；寫：`writePaths`、`setDoc`），頁面不直接碰 Firestore。
-  → TEST_NOWRITE 物件數會 +1，keani 的 `nowrite.txt` 與 `firestore-backup-v3.cjs` 的 `COLS` 要一起補。
+### 畫面做法：沿用舊畫面＋「API 轉接層」
+舊畫面所有資料存取都經過同一支 `api(path, body)`（約 55 個端點）。搬家做法＝把舊畫面搬進儀錶板（樣式加前綴避免互相影響），
+`api()` 換成 `poApi()`：每個端點用 JS 在瀏覽器裡重寫舊 server.ps1 的邏輯，讀寫改走 `__cloudPurchase`。這樣畫面、操作、算法跟舊系統一樣，逐一端點驗證。
+- 雲端物件只在 `js/firebase.js` 新增一個 `window.__cloudPurchase`（讀：`getDoc`、`subscribe`；寫：`writePaths`、`putDocs`），只准 `po_*` collection，頁面不直接碰 Firestore。
+  → TEST_NOWRITE 物件數 +1、寫入方法 +2，keani 的 `nowrite.txt` 與 `firestore-backup-v3.cjs` 的 `COLS` 要補 `po_master`、`po_orderlog`、`po_items`、`po_misc`。
+- 本機測試：`scripts/po-offline/serve.ps1`（假 Firestore＋擋所有 Google API 連線；`-DataDir` 指舊系統 data 夾，只供 `/__po_data/` 唯讀測試匯入）。
 - 帳號沿用儀錶板登入；舊系統 users.json 不搬。改資料的 handler 要加進 `__RO_WRITE_RE`（唯讀帳號擋寫）。
 - 開站不訂閱任何 `po_*`，進「叫貨」頁才訂閱（不拖慢開站，符合 `__bootDefer` 規則）。
 

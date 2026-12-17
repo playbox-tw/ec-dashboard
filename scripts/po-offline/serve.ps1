@@ -4,7 +4,9 @@
 #   - index.html: guard.js is injected first in <head> (blocks any Firestore/Google API traffic)
 # The repo files on disk are never modified. Production Firestore is never contacted.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/po-offline/serve.ps1 [-Port 8766]
-param([int]$Port = 8766)
+#   - /__po_data/<file>: read-only access to the OLD order system's data folder (-DataDir), test use only,
+#     so the import tool can be tried against real data without putting company data in the repo.
+param([int]$Port = 8766, [string]$DataDir = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -44,6 +46,15 @@ while ($listener.IsListening) {
   try {
     $rel = [Uri]::UnescapeDataString($req.Url.AbsolutePath.TrimStart('/'))
     if ([string]::IsNullOrEmpty($rel)) { $rel = 'index.html' }
+    if ($rel.StartsWith('__po_data/')) {
+      $name = $rel.Substring(10)
+      if (-not $DataDir -or $name -notmatch '^[A-Za-z0-9_.-]+$') { $resp.StatusCode = 404; continue }
+      $f = Join-Path $DataDir $name
+      if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { $resp.StatusCode = 404; continue }
+      $bytes = [IO.File]::ReadAllBytes($f)
+      $resp.ContentType = 'text/plain; charset=utf-8'; $resp.Headers['Cache-Control'] = 'no-store'
+      $resp.ContentLength64 = $bytes.LongLength; $resp.OutputStream.Write($bytes, 0, $bytes.Length); continue
+    }
     $full = [IO.Path]::GetFullPath((Join-Path $root $rel))
     if (-not $full.StartsWith($root)) { $resp.StatusCode = 403 }
     elseif (Test-Path -LiteralPath $full -PathType Leaf) {
