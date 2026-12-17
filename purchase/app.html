@@ -1056,7 +1056,7 @@ async function export1688Run(ev, reorder) {
       const olds = all.filter(r => sent.has(r.bc) && r._old).map(r => r._old);
       if (olds.length) { try { await api('/api/orderlog/update', { ids: olds, fields: { status: '取消' } }); } catch (e) { msg('舊叫貨紀錄沒改成取消：' + e.message, true); } }
       await loadLog(true); }
-    msg(`已產生：${res.file}${res.parts > 1 ? `（為了不讓 1688 頁面卡住，每份最多 50 列，已拆成 ${res.parts} 份，檔名有「第1份、第2份…」，請一份一份上傳）` : ''}（${res.rows} 個品項${res.memos ? `＋掛單 ${res.memos} 個` : ''}，${res.orders} 個賣家）。檔案資料夾已自動打開，請到 1688 批量下單頁上傳。` + (mn ? `　📌 另外下單 ${mn} 個已記到叫貨紀錄，請記得自己下單：${manual.map(r => r.bc).join('、')}` : ''));
+    msg(`已產生：${res.file}${res.parts > 1 ? `（為了不讓 1688 頁面卡住，每份最多 50 列，已拆成 ${res.parts} 份，檔名有「第1份、第2份…」，請一份一份上傳）` : ''}（${res.rows} 個品項${res.memos ? `＋掛單 ${res.memos} 個` : ''}，${res.orders} 個賣家）。請到 1688 批量下單頁上傳。` + (mn ? `　📌 另外下單 ${mn} 個已記到叫貨紀錄，請記得自己下單：${manual.map(r => r.bc).join('、')}` : ''));
   } catch (e) { msg('產生失敗：' + e.message, true); } finally { ev.target.disabled = false; }
 }
 document.getElementById('export').onclick = () => {

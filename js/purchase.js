@@ -784,6 +784,382 @@ route('POST', /^\/api\/check\/ack$/, async (q) => {
   l.forEach(x => { if (ids.has(String(x.id))) x.ack = true; }); await kvPut('offer_newspecs', l); return J({ ok: true });
 });
 
+/* ---------- 1688 批量下單檔（舊 /api/export1688，server.ps1:1520～1633＋Split-1688Xls:438） ----------
+ * po1688Build：純函式（不讀不寫雲端），算出 Excel 每一列與要寫進叫貨紀錄的列；測試時可以拿舊批次重跑逐列比對。
+ *   req＝畫面送來的 { rows, memos }；orderinfo＝收貨資料；now＝Date（測試時固定）。
+ */
+const SPLIT_PLUS = /\s*＋\s*(?![^（(【]*[）)】])/, SPLIT_AND = /\s*＆\s*(?![^（(【]*[）)】])/;
+const SPEC_PARTS = /\s*;\s+|\s*；\s*|\s+\/\s+|\s+(?=[^\s:：;；]{1,12}:\s)/;
+const specParts = s => String(s == null ? '' : s).split(SPEC_PARTS).map(p => p.replace(/^[^:：]{1,12}:\s+/, '').trim()).filter(Boolean);
+const offerOf = l => { const m = String(l == null ? '' : l).match(/offer\/(\d+)/i); return m ? m[1] : ''; };
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const pcsOf = x => has(x, 'pcs') ? (parseInt(x.pcs) || 0) : (parseInt(x.qty) || 0);
+// 照舊 PowerShell Sort-Object（Windows 繁中：英數在前、中文依筆畫、不分大小寫）。
+//   Chrome 的中文排序把中文放在英文前面（offer123 會排到最後），所以先切成「英數段／中文段」一段一段比：類型不同英數在前，同類型才交給 Collator。
+const zhColl = new Intl.Collator('zh-Hant-TW', { sensitivity: 'accent' });
+const zhRuns = s => String(s).match(/[\x00-\x7f]+|[^\x00-\x7f]+/g) || [];
+const zhCmp = (a, b) => {
+  const x = zhRuns(a), y = zhRuns(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const ax = x[i].charCodeAt(0) < 128, bx = y[i].charCodeAt(0) < 128;
+    if (ax !== bx) return ax ? -1 : 1;
+    const c = zhColl.compare(x[i], y[i]); if (c) return c;
+  }
+  return x.length - y.length;
+};
+export function po1688Build(req, orderinfo, now) {
+  const oi = orderinfo || { note: '', wh: {} };
+  const items = (req.rows || []).filter(x => Number(x.qty) > 0).map(x => Object.assign({}, x, { wh: x.wh || '未指定' }))
+    .sort((a, b) => zhCmp(String(a.wh), String(b.wh)) || zhCmp(String(a.seller || ''), String(b.seller || '')) || zhCmp(String(a.bc), String(b.bc)));
+  if (!items.length) fail('沒有可以匯出的品項（要有叫貨數且 1688 規格已確定）');
+  const addr = oi.wh || {};
+  const missing = [...new Set(items.map(x => String(x.wh)))].sort(zhCmp).filter(w => !addr[w] || !addr[w].address);
+  if (missing.length) fail('這些倉庫還沒填收貨地址：' + missing.join('、'));
+  const stamp = pad2(now.getMonth() + 1) + pad2(now.getDate()) + '-' + pad2(now.getHours()) + pad2(now.getMinutes());
+  // 同一個倉庫＋同一個賣家用同一個訂單號
+  const sellerNo = {}; let k = 0;
+  for (const it of items) {
+    if (!it.seller) { const o = offerOf(it.link); it.seller = o ? 'offer' + o : ''; }
+    const s = it.wh + '|' + it.seller; if (!has(sellerNo, s)) sellerNo[s] = stamp + '-' + String(++k).padStart(3, '0');
+  }
+  const onoOf = x => sellerNo[x.wh + '|' + x.seller];
+  const memoBy = {}, memoOno = {};
+  const memoPush = (o, t) => { (memoBy[o] = memoBy[o] || []).push(t); };
+  for (const m of (req.memos || []).filter(m => m && m.host)) {
+    const h = items.find(x => x.bc === m.host); if (!h) continue;
+    const o = onoOf(h); memoOno[String(m.bc)] = [o, h]; memoPush(o, '另加（沒有連結，請一起出貨）：' + String(m.text));
+  }
+  for (const it of items) {
+    const on = String(it.onote == null ? '' : it.onote).trim(); if (!on) continue;
+    const o = onoOf(it); const pc = pcsOf(it);
+    if (/\{(數量|合計)\}/.test(on)) {
+      let tot = 0; for (const x of items) if (onoOf(x) === o && String(x.link) === String(it.link) && String(x.spec) === String(it.spec)) tot += pcsOf(x);
+      memoPush(o, on.split('{數量}').join(String(pc)).split('{合計}').join(String(tot)));
+    } else memoPush(o, `${on}（${pc} 件）`);
+  }
+  // 隨機款（＋）平均拆；組合款（＆）每個規格都下全部數量
+  let xr = [];
+  for (const it of items) {
+    const sps = String(it.spec == null ? '' : it.spec).split(SPLIT_PLUS).filter(s => s.trim());
+    if (sps.length <= 1) {
+      const cps = String(it.spec == null ? '' : it.spec).split(SPLIT_AND).filter(s => s.trim());
+      if (cps.length > 1) { cps.forEach(cp => xr.push(Object.assign({}, it, { spec: cp }))); continue; }
+      xr.push(it); continue;
+    }
+    const q = parseInt(it.qty) || 0, n = sps.length, base = Math.floor(q / n), rem = q % n;
+    for (let j = 0; j < n; j++) { const qj = base + (j < rem ? 1 : 0); if (qj <= 0) continue; xr.push(Object.assign({}, it, { spec: sps[j], qty: qj })); }
+  }
+  // 同訂單＋同商品＋同規格 → 合併一列，備註寫各款數量
+  const mg = new Map();
+  for (const it of xr) {
+    const gk = `${onoOf(it)}|${offerOf(it.link) || String(it.link)}|${specParts(it.spec).join('|')}`;
+    if (!mg.has(gk)) mg.set(gk, []); mg.get(gk).push(it);
+  }
+  xr = [];
+  for (const [gk, g] of mg) {
+    if (g.length === 1) { xr.push(g[0]); continue; }
+    const c = Object.assign({}, g[0], { qty: g.reduce((s, x) => s + (parseInt(x.qty) || 0), 0), bc: g.map(x => String(x.bc)).join('+') });
+    xr.push(c);
+    const mt = g.map(x => { const lb = (has(x, 'style') && String(x.style).trim()) ? String(x.style).trim() : (has(x, 'rawName') && String(x.rawName).trim()) ? String(x.rawName).trim() : String(x.name); return lb + '*' + pcsOf(x); }).join(' ');
+    memoPush(gk.split('|')[0], mt);
+  }
+  const rows = xr.map(it => {
+    const parts = specParts(it.spec);
+    const sp1 = parts.length >= 3 ? parts.join(';') : parts.length ? parts[0] : '';
+    const sp2 = parts.length === 2 ? parts[1] : '';
+    const ono = onoOf(it); const a = addr[String(it.wh)];
+    let ad = String(a.address).trim(), pv = '', ct = '', ds = '', dt = ad;
+    const am = ad.match(/^\s*(\S+?(省|自治区|市))\s*(\S+?(市|自治州|地区|盟))\s*(\S+?(区|县|市|旗))\s*(.*)$/);
+    if (am) {
+      pv = am[1]; ct = am[3]; ds = am[5]; dt = am[7].trim();
+      for (const w of [pv, pv.replace(/省$/, ''), ct, ds]) if (w) dt = dt.split(w).join(' ');
+      dt = dt.replace(/\s+/g, ' ').trim();
+      const sm = dt.match(/^(\S+?(街道|镇|乡))\s+\1\s*(.*)$/); if (sm) dt = sm[1] + sm[3];
+      dt = dt.replace(/\s+/g, '');
+      ad = `${pv} ${ct} ${ds} ${dt}`;
+    }
+    let nt = String(oi.note == null ? '' : oi.note);
+    if (memoBy[ono]) nt = (nt + '｜' + memoBy[ono].join('；')).replace(/^｜+/, '');
+    return [ono, `${it.bc} ${it.name}`.trim(), parseInt(it.qty) || 0, sp1, sp2, String(a.name || ''), String(a.phone || ''), pv, ct, ds, dt, pv ? '' : ad, nt, offerOf(it.link) || String(it.link), '0'];
+  });
+  // 叫貨紀錄
+  const bid = '1688批量下單_' + ymd(now) + '_' + pad2(now.getHours()) + pad2(now.getMinutes());
+  const at = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) + ' ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+  const log = []; let i = 0;
+  for (const it of items) {
+    i++;
+    log.push({ id: `${bid}-${i}`, batch: bid, at, ono: onoOf(it), wh: String(it.wh), bc: String(it.bc), name: has(it, 'rawName') ? String(it.rawName) : String(it.name),
+      pcs: pcsOf(it), pack: has(it, 'pack') ? (parseInt(it.pack) || 0) : 1, qty: parseInt(it.qty) || 0, spec: String(it.spec == null ? '' : it.spec), offer: offerOf(it.link),
+      seller: String(it.seller), order1688: '', price: '', status: '已產生下單檔', note: has(it, 'onote') ? String(it.onote == null ? '' : it.onote).trim() : '', matched: '' });
+  }
+  for (const m of req.memos || []) {
+    const mo = memoOno[String(m.bc)]; if (!mo) continue; i++;
+    log.push({ id: `${bid}-${i}`, batch: bid, at, ono: mo[0], wh: String(mo[1].wh), bc: String(m.bc), name: String(m.rawName == null ? '' : m.rawName), pcs: parseInt(m.pcs) || 0, pack: 1,
+      qty: parseInt(m.qty) || 0, spec: '', offer: '', seller: String(mo[1].seller), order1688: '', price: '', status: '已產生下單檔', note: `掛單：跟 ${m.host} 同一張訂單（寫在備註）`, matched: '', host: String(m.host) });
+  }
+  // 一份最多 50 列，同一個訂單號不拆開（Split-1688Xls）
+  const max = 50; let chunks = [rows];
+  if (rows.length > max) {
+    const groups = []; let prev = null, cur = null;
+    rows.forEach(r => { if (r[0] !== prev || !cur) { cur = []; groups.push(cur); prev = r[0]; } cur.push(r); });
+    chunks = []; let ch = [];
+    for (const g of groups) {
+      if (ch.length && ch.length + g.length > max) { chunks.push(ch); ch = []; }
+      for (const r of g) { if (ch.length >= max) { chunks.push(ch); ch = []; } ch.push(r); }
+    }
+    if (ch.length) chunks.push(ch);
+  }
+  return { bid, at, rows, chunks, log, orders: Object.keys(sellerNo).length, memos: Object.keys(memoOno).length };
+}
+let tplCache = null;
+export async function po1688Xls(rows) {
+  if (!tplCache) { const r = await fetch(new URL('../purchase/1688-template.xls', import.meta.url)); if (!r.ok) fail('讀不到 1688 下單檔範本'); tplCache = await r.arrayBuffer(); }
+  const X = XLSX_(); const wb = X.read(new Uint8Array(tplCache), { type: 'array', cellStyles: true });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  rows.forEach((r, i) => r.forEach((v, j) => {
+    if (j !== 2 && String(v) === '') return;
+    ws[X.utils.encode_cell({ r: i + 1, c: j })] = j === 2 ? { t: 'n', v: Number(v) } : { t: 's', v: String(v) };   // 舊版前面加 ' 讓 Excel 當文字：這裡直接存文字
+  }));
+  ws['!ref'] = X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: 14 } });
+  return X.write(wb, { bookType: 'biff8', type: 'array' });
+}
+const b64 = ab => { const u = new Uint8Array(ab); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+function download(name, ab) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ab], { type: 'application/vnd.ms-excel' })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 5000);
+}
+let last1688At = 0;
+route('POST', /^\/api\/export1688$/, async (q) => {
+  if (last1688At && Date.now() - last1688At < 90000) { const t = new Date(last1688At); fail(`剛剛 ${pad2(t.getHours())}:${pad2(t.getMinutes())}:${pad2(t.getSeconds())} 才產生過一份下單檔，為了避免重複，這次沒有產生。檔案已經在「下載」資料夾裡了；如果真的要再產生，請等 1 分半後再按。`); }
+  const oi = await kvGet('orderinfo', { note: '', wh: {} });
+  const now = new Date();
+  const b = po1688Build(q.json, oi, now);
+  // 別人（或別台電腦）90 秒內也產生過 → 一樣擋（舊版只擋同一台）
+  const recent = (await orderLog()).some(r => String(r.batch).startsWith('1688批量下單_') && (now - new Date(String(r.at).replace(' ', 'T'))) < 90000 && r.batch !== b.bid);
+  if (recent) fail('90 秒內已經有人產生過一份下單檔，為了避免重複，這次沒有產生。請先到叫貨紀錄看一下。');
+  last1688At = Date.now();
+  const files = [];
+  const N = b.chunks.length;
+  for (let k = 0; k < N; k++) files.push({ name: N > 1 ? `${b.bid}_第${k + 1}份共${N}份.xls` : `${b.bid}.xls`, ab: await po1688Xls(b.chunks[k]) });
+  // 先寫叫貨紀錄（寫不進去就不給檔案，避免下了單卻沒紀錄），再存檔案給「上傳下單檔」書籤用、再下載
+  await olAdd(b.bid, b.at, b.log.map(r => Object.assign(r, { by: q.me.user })));
+  // 下單檔只留最新一批（舊系統留在「下單檔」資料夾；雲端不留歷史，免得越存越多）
+  const data = {}; files.forEach(f => { data[f.name] = b64(f.ab); });
+  await kvPut('orderfiles_data', data);
+  await kvPut('orderfiles', { batch: b.bid.replace('1688批量下單_', ''), at: b.at, files: files.map(f => f.name), up: {} });
+  files.forEach(f => download(f.name, f.ab));
+  return J({ ok: true, file: '已下載到「下載」資料夾：' + files[0].name, rows: b.rows.length, orders: b.orders, memos: b.memos, parts: N });
+});
+route('GET', /^\/api\/orderfiles$/, async () => {
+  const of = await kvGet('orderfiles', null); if (!of) return J({ batch: '', files: [] });
+  return J({ batch: of.batch, files: of.files.map(n => ({ name: n, at: String(of.at).slice(5).replace('-', '/'), up: (of.up || {})[n] || '' })) });
+});
+route('GET', /^\/api\/orderfile$/, async (q) => {
+  const m = String(q.query).match(/[?&]name=([^&]+)/); const nm = m ? decodeURIComponent(m[1]) : '';
+  if (!/^1688批量下單_[0-9_]+(_小份\d+共\d+|_第\d+份共\d+份|_補單\d*)?\.xls$/.test(nm)) fail('檔名不對');
+  const all = await kvGet('orderfiles_data', {}); if (!all[nm]) fail('找不到這個下單檔（雲端只留最新一批）');
+  const bin = atob(all[nm]); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return { status: 200, type: 'application/vnd.ms-excel', body: u.buffer };
+});
+route('POST', /^\/api\/orderfile\/up$/, async (q) => {
+  const of = await kvGet('orderfiles', null); if (!of) fail('找不到下單檔清單');
+  of.up = of.up || {}; of.up[String(q.json.name)] = (() => { const d = new Date(); return pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); })();
+  await kvPut('orderfiles', of); return J({ ok: true });
+});
+
+/* ---------- 傳 1688 訂單號（舊 /api/orderlog/match，server.ps1:1728） ----------
+ * 輸入：1688 匯出的 Excel／CSV，或書籤／貼上產生的 tsv（一行一筆，\t 分隔，第 1 欄是訂單號）。
+ * 依 商品 ID＋規格＋數量 自動把 1688 訂單號填進叫貨紀錄。比對規則、分數、順序照舊。
+ */
+let T2S = null;
+async function t2sLoad() {
+  if (!T2S) { const m = await import(new URL('../purchase/t2s.js', import.meta.url).href); T2S = new Map(); for (let i = 0; i < m.PO_T2S.length; i += 2) T2S.set(m.PO_T2S[i], m.PO_T2S[i + 1]); }
+  return T2S;
+}
+// 舊 Norm-Spec：繁轉簡（同一支 Windows 函式產生的對照表）→ 小寫 → 只留字母數字
+export const poNormSpec = (s, t2s) => Array.from(String(s == null ? '' : s), c => t2s.get(c) || c).join('').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// [datetime]::TryParse 的常見格式：2026-12-17 09:43、2026/12/17 9:43:05
+const tParse = s => {
+  const m = String(s == null ? '' : s).trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)).getTime() : null;
+};
+async function bodyText(b) { if (b == null) return ''; if (typeof b === 'string') return b; if (b.text) return await b.text(); if (b instanceof ArrayBuffer) return new TextDecoder().decode(b); return String(b); }
+async function bodyBuf(b) { if (b == null) return new ArrayBuffer(0); if (typeof b === 'string') return new TextEncoder().encode(b).buffer; if (b.arrayBuffer) return await b.arrayBuffer(); return b; }
+route('POST', /^\/api\/orderlog\/match$/, async (q) => {
+  let fn = decodeURIComponent(q.headers['x-file-name'] || '').split(/[\\/]/).pop(); if (!fn) fn = '1688書籤.tsv';
+  const L = [], rawLines = [], closedSet = new Set();
+  const pick = (h, keys) => { for (const k of keys) for (const x of h) if (x && x.includes(k)) return x; return null; };
+  let hdr = null, recs = [];
+  if (/\.(xlsx|xls|csv)$/i.test(fn)) {
+    const buf = await bodyBuf(q.body); if (buf.byteLength < 10) fail('檔案是空的');
+    const isCsv = /\.csv$/i.test(fn);
+    const wb = isCsv ? XLSX_().read(new TextDecoder('utf-8').decode(buf).replace(/^﻿/, ''), { type: 'string', raw: true }) : XLSX_().read(poZip64Fix(buf), { type: 'array' });
+    const aoa = XLSX_().utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+    hdr = (aoa[0] || []).map(h => String(h == null ? '' : h).trim());
+    recs = aoa.slice(1).map(r => { const h = {}; hdr.forEach((k, j) => { h[k] = String(r[j] == null ? '' : r[j]).trim(); }); return h; }).filter(h => Object.values(h).some(v => v !== ''));
+  } else {
+    const txt = await bodyText(q.body); if (txt.length < 10) fail('檔案是空的');
+    for (const ln of txt.replace(/^﻿/, '').split(/\r?\n/)) {
+      const c = ln.split('\t');
+      if (c.length >= 10 && /^\d{10,}$/.test(c[0])) {
+        rawLines.push(ln);
+        if (c.length >= 11 && /关闭|關閉/.test(c[10])) { closedSet.add(c[0]); continue; }
+        L.push({ order: c[0], offer: c[2], price: c[3], qty: c[4], sku: c[6], time: c[9], co: c[7] !== c[5] ? c[7] : '', ww: (c[8] !== c[6] && c[8].length <= 40) ? c[8] : '' });
+      }
+    }
+  }
+  if (hdr) {
+    const hO = pick(hdr, ['订单编号', '订单号', '訂單編號', '訂單號']), hOf = pick(hdr, ['Offer ID', 'offerId', '商品ID', '货品ID', '商品编号', '货号ID']), hLk = pick(hdr, ['链接', '連結', 'URL', 'url']);
+    const hS = pick(hdr, ['规格', 'SKU', '型号', '货品属性', '规格属性', '規格']), hQ = pick(hdr, ['数量', '采购数量', '數量']), hP = pick(hdr, ['单价', '單價']), hT = pick(hdr, ['创建时间', '下单时间', '订单创建', '下單時間']);
+    if (!hO) fail('看不懂這個檔案：找不到「订单编号」欄。欄位有：' + hdr.join('、'));
+    for (const r of recs) {
+      let of = hOf ? r[hOf] : ''; if (!of && hLk) { const m = String(r[hLk]).match(/offer\/(\d+)/); if (m) of = m[1]; }
+      const o = String(r[hO]).replace(/^[ '\t]+|[ '\t]+$/g, ''); if (!o) continue;
+      L.push({ order: o, offer: String(of).replace(/\D/g, ''), price: hP ? r[hP] : '', qty: hQ ? r[hQ] : '', sku: hS ? r[hS] : '', time: hT ? r[hT] : '' });
+    }
+  }
+  if (!L.length && !closedSet.size) fail('檔案裡沒有讀到任何 1688 訂單');
+  const t2s = await t2sLoad(); const N = s => poNormSpec(s, t2s);
+  // 讀到的明細存進 orders1688（「過去下過的規格」用）
+  if (rawLines.length) {
+    try {
+      const have = new Set(); const cur = await kvGet('orders1688', []);
+      for (const l0 of cur) { const c0 = String(l0).split('\t'); if (c0.length >= 2) have.add(c0[0] + '|' + c0[1]); }
+      const add = []; for (const l0 of rawLines) { const c0 = l0.split('\t'); const k = c0[0] + '|' + c0[1]; if (!have.has(k)) { have.add(k); add.push(c0.slice(0, 10).join('\t')); } }
+      if (add.length) await kvPut('orders1688', cur.concat(add));
+    } catch (e) { console.warn('[叫貨] orders1688 沒有存到', e); }
+  }
+  const src = await orderLog(); const ol = src.map(r => Object.assign({}, r));
+  const sellerWW = await kvGet('seller_ww', {});
+  const used = new Set(), cand = [];
+  let nClosed = 0;
+  for (const r of ol) if (r.order1688 && closedSet.has(String(r.order1688)) && r.status !== '取消') {
+    r.note = (String(r.note == null ? '' : r.note) + '｜1688 交易关闭 ' + r.order1688).replace(/^｜+/, ''); r.order1688 = ''; r.price = ''; r.matched = ''; if (r.status === '已下單') r.status = '已產生下單檔'; nClosed++;
+  }
+  const taken = {}; for (const r of ol) if (r.order1688 && r.offer) { const k = r.order1688 + '|' + r.offer; taken[k] = (taken[k] || 0) + 1; }
+  L.forEach((x, li) => { const k = x.order + '|' + x.offer; if (taken[k] > 0) { taken[k]--; used.add(li); } });
+  ol.forEach((r, ri) => {
+    if (r.order1688 || r.status === '取消' || !r.offer) return;
+    const subSpecs = String(r.spec == null ? '' : r.spec).split(/\s*[＋＆]\s*(?![^（(【]*[）)】])/).filter(s => s.trim()); const isMix = subSpecs.length > 1;
+    let partSets = subSpecs.map(ss => ss.split(/\s*[;；]\s*|\s+\/\s+/).map(p => N(p.replace(/^[^:：]{1,12}[:：]\s*/, ''))).filter(Boolean));
+    if (!partSets.length) partSets = [[]];
+    const t0 = tParse(r.at) ?? -8.64e15;
+    L.forEach((x, li) => {
+      if (String(x.offer) !== String(r.offer)) return;
+      const tx = tParse(x.time); if (tx != null && tx < t0 - 120000) return;   // 下單檔產生之前的舊訂單不算
+      const ns = N(x.sku); let sc = 0;
+      for (const ps of partSets) { let hit = 0; for (const p of ps) if (ns.includes(p)) hit++; const s1 = ps.length ? hit / ps.length : 0.5; if (s1 > sc) sc = s1; }
+      if (!isMix && (parseInt('0' + String(x.qty == null ? '' : x.qty).replace(/\D/g, ''), 10) === (parseInt(r.qty) || 0))) sc += 0.5;
+      const gap = tx != null ? Math.abs(tx - t0) / 60000 : 99999;
+      cand.push({ ri, li, sc, gap });
+    });
+  });
+  const done = new Set(); let n = 0;
+  cand.sort((a, b) => (b.sc - a.sc) || (a.gap - b.gap));
+  for (const c of cand) {
+    if (done.has(c.ri) || used.has(c.li) || c.sc < 0.5) continue;
+    const r = ol[c.ri], x = L[c.li];
+    r.order1688 = x.order; if (x.price) r.price = String(x.price).replace(/[^\d.]/g, ''); if (r.status === '已產生下單檔') r.status = '已下單'; r.matched = '自動配對 ' + c.sc.toFixed(1);
+    const sw = x.offer ? sellerWW[x.offer] : null;
+    r.ww = x.ww ? x.ww : (sw ? String(sw.ww || '') : ''); r.co = x.co ? x.co : (sw ? String(sw.co || '') : '');
+    done.add(c.ri); used.add(c.li); n++;
+  }
+  // 掛單（沒有商品 ID）→ 跟同一批、同一張訂單的主商品拿一樣的訂單號
+  const gOrd = {}; for (const r of ol) if (/^\d{10,}$/.test(r.order1688 || '') && r.offer && r.status !== '取消') gOrd[r.batch + '|' + r.ono] = r.order1688;
+  for (const r of ol) { if (r.order1688 || r.offer || r.status === '取消') continue; const g = gOrd[r.batch + '|' + r.ono]; if (g) { r.order1688 = g; if (r.status === '已產生下單檔') r.status = '已下單'; r.matched = '跟同訂單主商品'; n++; } }
+  // 同一列合併下單的品 → 大家拿一樣的訂單號
+  const nsp = s => specParts(s).join('|');
+  const mOrd = {}; for (const r of ol) if (/^\d{10,}$/.test(r.order1688 || '') && r.offer && r.status !== '取消') mOrd[`${r.batch}|${r.ono}|${r.offer}|${nsp(r.spec)}`] = r.order1688;
+  for (const r of ol) { if (r.order1688 || !r.offer || r.status === '取消') continue; const g = mOrd[`${r.batch}|${r.ono}|${r.offer}|${nsp(r.spec)}`]; if (g) { r.order1688 = g; if (r.status === '已產生下單檔') r.status = '已下單'; r.matched = '合併同一列'; n++; } }
+  // 只寫有變的欄位
+  const by = {};
+  ol.forEach((r, i) => {
+    const o = src[i];
+    for (const k of ['order1688', 'price', 'status', 'matched', 'note', 'ww', 'co']) {
+      if (!(k in r) && !(k in o)) continue;
+      if (String(r[k] == null ? '' : r[k]) !== String(o[k] == null ? '' : o[k]) || (k in r) !== (k in o)) (by[r._doc] = by[r._doc] || []).push([['rows', r.id, k], r[k] == null ? '' : r[k]]);
+    }
+  });
+  await olWrite(by);
+  // 這次讀到、旺旺看起來正常的 → 更新 商品→賣家 對照
+  let chg = false; for (const x of L) if (x.ww && x.co && x.offer) { sellerWW[x.offer] = { co: x.co, ww: x.ww }; chg = true; }
+  if (chg) await kvPut('seller_ww', sellerWW);
+  const left = ol.filter(r => !r.order1688 && r.status !== '取消').length;
+  let tmin = Infinity; for (const x of L) { const tx = tParse(x.time); if (tx != null && tx < tmin) tmin = tx; }
+  const miss = [];
+  if (tmin !== Infinity) for (const r of ol) {
+    if (r.order1688 || r.status === '取消') continue; const t0 = tParse(r.at); if (t0 == null || t0 < tmin - 300000) continue;
+    const why = /交易关闭/.test(String(r.note || '')) ? '1688 訂單已關閉' : (!r.spec && r.offer) ? '沒有規格' : '1688 找不到這筆（可能沒下到單）';
+    miss.push(`${r.bc}：${why}`);
+  }
+  return J({ ok: true, lines: L.length, matched: n, left, closed: closedSet.size, unmatchedClosed: nClosed, missing: miss });
+});
+
+/* ---------- 傳倉儲後台、傳麥頭（舊 server.ps1:1281～1360；P4 的書籤會用到） ---------- */
+const hasProp = (o, k) => o && Object.prototype.hasOwnProperty.call(o, k);
+route('GET', /^\/api\/backoffice\/pending$/, async (q) => {
+  const mm = String(q.query || '').match(/(?:^\?|&)since=(\d{4}-\d{2}-\d{2})/); const since = mm ? mm[1] : '';
+  let ol = (await orderLog()).filter(r => (r.order1688 || (since && String(r.at) >= since)) && r.status !== '取消' && !(hasProp(r, 'bo') && r.bo)).map(r => Object.assign({}, r));
+  const M = await masterAll(); const inv = await itemsDoc();
+  const iv = {}; (inv ? inv.items : []).forEach(x => { iv[String(x.bc)] = x; });
+  if (since) {
+    const ovs = await kvGet('overrides', null);
+    ol = ol.filter(r => { const has = ovs && hasProp(ovs, String(r.bc)); return r.order1688 || (hasProp(iv, String(r.bc)) && !(has && (parseInt(ovs[r.bc]) || 0) <= 0)); });
+    if (ovs) for (const r of ol) if (hasProp(ovs, String(r.bc)) && (parseInt(ovs[r.bc]) || 0) > 0) r.pcs = parseInt(ovs[r.bc]);
+  }
+  const gm = new Map(); for (const r of ol) { if (!gm.has(r.batch)) gm.set(r.batch, []); gm.get(r.batch).push(r); }
+  let groups = [...gm].map(([batch, g]) => ({ batch, at: g[0].at, items: g.map(r => {
+    const x = iv[String(r.bc)]; const nv = M.names[r.bc] ? [].concat(M.names[r.bc]) : null;
+    return { id: r.id, bc: r.bc, name: r.name, style: x ? String(x.style == null ? '' : x.style) : (nv && nv.length > 1 ? String(nv[1]) : ''), size: x ? String(x.size == null ? '' : x.size) : (nv && nv.length > 2 ? String(nv[2]) : ''),
+      pcs: parseInt(r.pcs) || 0, order: String(r.order1688 == null ? '' : r.order1688), wh: String(r.wh == null ? '' : r.wh), url: r.offer ? `https://detail.1688.com/offer/${r.offer}.html` : '', spec: String(r.spec == null ? '' : r.spec) };
+  }) }));
+  // 所有待傳的批次合併成「一張」叫貨單
+  if (groups.length > 1) {
+    const ats = groups.map(g => String(g.at)).sort();
+    let atTxt = ats[0]; for (const a of ats.slice(1)) atTxt += '、' + a.replace(/^\d{4}-\d{2}-\d{2} /, '');
+    groups = [{ batch: groups.map(g => g.batch).join('＋'), at: atTxt, items: groups.flatMap(g => g.items) }];
+  }
+  for (const g of groups) { const t = tParse(String(g.at).slice(0, 10)); const d = t != null ? new Date(t) : new Date(); g.note = `${d.getMonth() + 1}/${d.getDate()} 叫貨數`; }
+  return J({ ok: true, batches: groups });
+});
+route('POST', /^\/api\/backoffice\/done$/, async (q) => {
+  const ids = new Set((q.json.ids || []).map(String)); const bo = String(q.json.orderId == null ? '' : q.json.orderId);
+  const by = {}; let n = 0;
+  for (const r of await orderLog()) if (ids.has(String(r.id))) { (by[r._doc] = by[r._doc] || []).push([['rows', r.id, 'bo'], bo]); n++; }
+  await olWrite(by);
+  let sv = null; try { sv = await saveSheet(bo); } catch (e) { console.warn('[叫貨] 叫貨單沒存到', e); }
+  // 這一輪已存成叫貨單 → 手動改的叫貨數清掉（先備份），下一輪從系統算的數字重新開始
+  if (n > 0) { try { const ov = await kvGet('overrides', {}); await kvPut('overrides_backup', { at: nowStr(), bo, overrides: ov }); await kvPut('overrides', {}); } catch (e) { console.warn('[叫貨] 叫貨數沒清掉', e); } }
+  return J({ ok: true, marked: n, sheet: sv ? sv.id : '' });
+});
+route('GET', /^\/api\/marks\/pending$/, async () => {
+  let ol = (await orderLog()).filter(r => /^\d{10,}$/.test(String(r.order1688 || '')) && r.status !== '取消' && hasProp(r, 'bo') && r.bo && !/^test/.test(String(r.bo)) && !(hasProp(r, 'mk') && r.mk));
+  // 只傳「這一輪」：最新一張倉儲後台叫貨單，加上同一天叫貨的其他叫貨單
+  const nums = ol.map(r => String(r.bo)).filter(s => /^-?\d+$/.test(s)).map(Number);
+  if (nums.length) {
+    const boMax = String(Math.max(...nums));
+    const days = ol.filter(r => String(r.bo) === boMax).map(r => String(r.at).slice(0, 10)).sort(); const day = days[days.length - 1] || '';
+    ol = ol.filter(r => String(r.bo) === boMax || (day && String(r.at).startsWith(day) && /^\d+$/.test(String(r.bo))));
+  }
+  const sw = await kvGet('seller_ww', {});
+  const gm = new Map(); for (const r of ol) { const k = String(r.order1688); if (!gm.has(k)) gm.set(k, []); gm.get(k).push(r); }
+  const list = [...gm].map(([order, g]) => {
+    let ww = '', co = ''; for (const r of g) if (r.ww) { ww = r.ww; co = r.co; break; }
+    if (!ww) for (const r of g) { const x = sw[String(r.offer)]; if (x) { ww = x.ww; co = x.co; break; } }
+    return { order, ww, co, bo: String(g[0].bo), at: String(g[0].at), items: g.map(r => `${r.bc} ${r.name}`), png: false };   // 麥頭圖在本機下載資料夾，網頁看不到（P5 本機小幫手）
+  });
+  const ats = ol.map(r => String(r.at)).sort();
+  const bInfo = ol.length ? { bo: [...new Set(ol.map(r => String(r.bo)))].sort().join('、#'), from: ats[0], to: ats[ats.length - 1] } : null;
+  return J({ ok: true, v: 2, batch: bInfo, msg: '你好刚刚有下单 麻烦安排改价(如果不需要改价，可自动略过讯息)唛头也再麻烦帮忙安排贴在外箱(如果无法协助张贴唛头 可略过此讯息) 以往有安排独立包装的商品，再麻烦了 谢谢', orders: list });
+});
+route('POST', /^\/api\/marks\/done$/, async (q) => {
+  const os = new Set((q.json.orders || []).map(String)); const now = nowStr(); const by = {}; let n = 0;
+  for (const r of await orderLog()) if (os.has(String(r.order1688))) { (by[r._doc] = by[r._doc] || []).push([['rows', r.id, 'mk'], now]); n++; }
+  await olWrite(by);
+  try { const lg = await kvGet('marks_sent_log', []); lg.push([now, [...os].join(','), String(q.json.note == null ? '' : q.json.note), q.me.user].join('\t')); await kvPut('marks_sent_log', lg.slice(-500)); } catch (e) { }
+  return J({ ok: true, marked: n });
+});
+
 // 其他頁先給空資料（P5 才搬），畫面不會壞
 route('GET', /^\/api\/bmver$/, async () => J({}));
 route('GET', /^\/api\/newpick$/, async () => { const np = await kvGet('newpicks', {}); return J({ settings: np.settings || {}, items: np.items || [], have: [] }); });
@@ -792,7 +1168,6 @@ route('GET', /^\/api\/zhixia\/(daily|shops|stockmkt)$/, async () => J({ ok: true
 route('GET', /^\/api\/stockalert$/, async () => J({ ok: true, file: '', updated: '', total: 0, count: 0, soldOut: 0, alerts: [], reason: '庫存警示還在搬家中，暫時請用舊的叫貨系統' }));
 route('GET', /^\/api\/stockalert\/refresh$/, async () => J({ state: 'none' }));
 route('GET', /^\/api\/auto$/, async () => J({ settings: {}, date: '', today: '', dates: [], stat: null, picks: [], beat: null, suggest: [], diag: [] }));
-route('GET', /^\/api\/orderfiles$/, async () => J({ batch: '', files: [] }));
 
 export async function poApi(req) {
   const method = String(req.method || 'GET').toUpperCase(); const path = String(req.path || '');
