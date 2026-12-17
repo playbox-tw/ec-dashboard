@@ -6501,7 +6501,7 @@ function calcAnalysisAll(adsFee, pureRate, targetROI, roiDiff, clicks, pureProfi
   //   ⚠ calcTestTags 用【同一套】正規化（那邊叫 Hpct），共用 ANA_FIELD_OPTS 與 evalAnaConds。
   //     改這一行 = 兩邊都要改，只改一邊會讓兩套規則的 H 單位不一致。
   //     （2026-08-05 就是因為 calcTestTags 漏了 *100，「淨利率%(H) <= 20」恆為 true。）
-  //   ⚠ 別拿這裡去比照修 calcGrowthAnalysis 的 G：那邊 G 是小數、方向相反，另案。
+  //   calcGrowthAnalysis 的自訂規則與排除條件也是百分數（那邊叫 Gpct）；只有它的內建門檻用小數 G 比 t.xxxPct/100。
   const D=adsFee, H=pureRate*100, K=targetROI, N=roiDiff, O=clicks, P=pureProfit, R=roi;
   const out=[];
   if(ok('危險商品')&&D===0 && H>=0 && H<t.dangerMaxH) out.push({label:'危險商品',cls:'tag-danger'});
@@ -6607,9 +6607,15 @@ let _anaNewConds=[];
 let _anaNewLabel='';
 let _anaNewCls='tag-add300';
 const ANA_FIELD_OPTS=[
-  {v:'D',l:'廣告費(D)'},{v:'H',l:'淨利率%(H)'},{v:'K',l:'目標ROI(K)'},
-  {v:'N',l:'實際-目標(N)'},{v:'O',l:'點擊數(O)'},{v:'P',l:'純利(P)'},{v:'R',l:'投入產出(R)'}
+  {v:'D',l:'廣告費'},{v:'H',l:'淨利率%'},{v:'K',l:'目標ROI'},
+  {v:'N',l:'實際-目標'},{v:'O',l:'點擊數'},{v:'P',l:'純利'},{v:'R',l:'投入產出'}
 ];
+// 自訂規則的條件說明（只管顯示，不影響判定與存檔）。fieldOpts 要傳該視窗自己的欄位清單：
+//   同一個代號在兩邊意思不同（R＝廣告分析的投入產出／成長分析的營收）。對不到的代號照原字顯示。
+const COND_OP_TEXT={'>=':'≥','<=':'≤','!=':'≠'};
+function _condDescText(conds,fieldOpts){
+  return conds.map(c=>`${fieldOpts.find(o=>o.v===c.f)?.l??c.f} ${COND_OP_TEXT[c.op]??c.op} ${c.v}`).join(' 且 ');
+}
 const ANA_CLS_OPTS=[
   {v:'tag-add300',l:'藍色'},{v:'tag-high',l:'綠色'},{v:'tag-danger',l:'紅色'},
   {v:'tag-lose',l:'深紅'},{v:'tag-low',l:'橘色'},{v:'tag-bad',l:'棕色'},
@@ -7242,7 +7248,7 @@ function renderAnaModalBody(){
   const condRows=_anaNewConds.map((c,i)=>condRowHtml(i,c)).join('');
   const trash=(label,fn)=>`<button class="ana-rule-del" onclick="${fn}(decodeURIComponent('${encodeURIComponent(label)}'))" title="停用此標籤">🗑</button>`;
   const customRows=custom.length?custom.map((ct,i)=>{
-    const condDesc=ct.conds.map(c=>`${c.f} ${c.op} ${c.v}`).join(' 且 ');
+    const condDesc=_condDescText(ct.conds,ANA_FIELD_OPTS);
     return`<div class="ana-rule-row"><span class="ana-rule-tag ${ct.cls||'tag-add100'}">${ct.label}</span><span class="ana-rule-desc" style="font-size:12px;color:#6b7280">${condDesc}</span><button class="ana-rule-del" onclick="deleteCustomAnaRule(${i})" title="刪除">🗑</button></div>`;
   }).join(''):`<div class="ana-custom-empty">尚無自訂標籤</div>`;
   const disabledSection=disabled.length?`<div class="ana-sec-hdr" style="margin-top:16px">已停用標籤</div>${disabled.map(l=>`<div class="ana-rule-row" style="opacity:.5"><span class="ana-rule-tag tag-low" style="min-width:auto;padding:4px 8px">${l}</span><span class="ana-rule-desc" style="font-size:12px;color:#9ca3af">已停用</span><button class="ana-rule-del" style="color:#10b981" onclick="restoreAnaTag(decodeURIComponent('${encodeURIComponent(l)}'))" title="恢復">↩</button></div>`).join('')}`:'';
@@ -7254,7 +7260,7 @@ function renderAnaModalBody(){
     <div class="ana-sec-hdr">加減碼前提</div>
     <div class="ana-rule-row">
       <span class="ana-rule-tag tag-add300" style="min-width:72px">前提</span>
-      <span class="ana-rule-desc">O欄（過去7天點擊）≥ ${inp('clickMin',t.clickMin)}</span>
+      <span class="ana-rule-desc">點擊數 ≥ ${inp('clickMin',t.clickMin)}</span>
     </div>
     <div class="ana-sec-hdr">加預算</div>
     <div class="ana-rule-row"><span class="ana-rule-tag tag-add300">加300</span>${dispNote('加300')}<span class="ana-rule-desc">直接ROI差距（實際-目標）≥ ${inp('add300',t.add300)} (含)以上</span>${trash('加300','disableAnaTag')}</div>
@@ -7372,9 +7378,8 @@ function calcTestTags(D,H,K,N,O,P,R){
   //      「淨利率%(H)」，使用者在設定 Modal 填的是 20 而不是 0.2，所以這裡一定要 *100 才對得上。
   //      本函式原本漏了這步 → 「淨利率%(H) <= 20」恆為 true（pureRate 上限就是 1.0）、
   //      該條件完全失效，篩出來的商品混進一堆淨利率遠大於 20% 的。
-  //   ⚠ 不要拿這裡去比照修 calcGrowthAnalysis 的 G：那邊的 G 目前是【小數】，內建門檻靠
-  //      t.risePct/100 反向對齊，方向跟這裡相反。雖然 GROWTH_FIELD_OPTS 也標成「成長率%(G)」，
-  //      但那是同性質的另一個 bug，要另案處理，別順手改成 G*100。
+  //   calcGrowthAnalysis 的 G 原本有同樣的問題，已修：自訂規則與排除條件改用百分數 Gpct。
+  //      那邊的內建門檻（重跌品／爆發品）仍用小數 G 比 t.xxxPct/100，不要改成 Gpct，會差 100 倍。
   //   ⚠ 零營收(rev=0)的列 pureRate 是 null，這裡刻意保留 null、不讓它塌成 0。
   //      JS 的 null*100 === 0，直接寫 H*100 會把零營收列變成「淨利率 0%」而被誤標。
   //      保留 null 後由 evalAnaConds 開頭的 null guard 擋掉，而且是【逐條件】擋：
@@ -7517,6 +7522,9 @@ function calcGrowthAnalysis(growthRate, rev, prevRev, pureRate, adsFee, clicks) 
   const dis=new Set(getDisabledGrowthTags());
   const ok=l=>!dis.has(l);
   const G=growthRate, R=rev, P=pureRate*100;
+  // Gpct＝百分數（20 就是 20%），只給自訂規則與排除條件比對；內建重跌品／爆發品用小數 G 比 t.xxxPct/100。
+  //   缺值保留 null：JS 的 null*100 === 0，直接乘會讓排除條件在沒有成長率時誤觸發。
+  const Gpct=(G===null||G===undefined)?null:G*100;
   // ── 內建標籤排除條件（ec_growth_exclude）──
   //   語意：排除條件【全部成立】＝該分支視為不成立、繼續往下走（不是 return 空）。
   //   空值走安全側：欄位值 null/undefined → evalAnaConds 的 null guard 判該條件 false
@@ -7531,15 +7539,15 @@ function calcGrowthAnalysis(growthRate, rev, prevRev, pureRate, adsFee, clicks) 
   //   ⚠ 該標籤的排除設定非陣列（損毀）→ 視為不排除、不 throw：本函式多數呼叫端沒 try/catch 包著。
   //   自訂規則【刻意不吃排除】：自訂條件本身就能寫營收門檻，不疊第二層。
   const _excl=getGrowthExcludes();
-  const _exVals={G, R, P:(pureRate===null||pureRate===undefined||(pureRate===0&&!(rev>0)))?null:P, prevRev, adsFee, clicks};
+  const _exVals={G:Gpct, R, P:(pureRate===null||pureRate===undefined||(pureRate===0&&!(rev>0)))?null:P, prevRev, adsFee, clicks};
   const ex=l=>{const c=_excl[l];return !(Array.isArray(c)&&evalAnaConds(c,_exVals));};   // true=不排除
   if(ok('🔴重跌品')&&ex('🔴重跌品')&&G !== null && G < -(t.fallPct/100)) return { label:'🔴重跌品', cls:'tag-danger' };
   if(ok('🟢爆發品')&&ex('🟢爆發品')&&G !== null && G > (t.risePct/100))  return { label:'🟢爆發品', cls:'tag-high' };
   for(const ct of getCustomGrowthRules()){
     // adsFee / clicks 裸傳（呼叫端一律 ?? null）：缺值 → evalAnaConds null guard → 該條件不成立，
-    //   與 _exVals 的安全側一致。⚠ 與既有四欄的塌 0 寫法（G??0 / prevRev??0）刻意不同——
+    //   與 _exVals 的安全側一致。⚠ 與既有四欄的塌 0 寫法（Gpct??0 / prevRev??0）刻意不同——
     //   那是既有行為，動了會改變現有自訂規則的判定，不在本次範圍。
-    if(evalAnaConds(ct.conds,{G:G??0,R,P,prevRev:prevRev??0,adsFee,clicks}))return{label:ct.label,cls:ct.cls||'tag-add100'};
+    if(evalAnaConds(ct.conds,{G:Gpct??0,R,P,prevRev:prevRev??0,adsFee,clicks}))return{label:ct.label,cls:ct.cls||'tag-add100'};
   }
   if(ok('👑高營收')&&ex('👑高營收')&&R >= t.highRev)                           return { label:'👑高營收', cls:'tag-add300' };
   if(ok('🟨中營收')&&ex('🟨中營收')&&R >= t.midRevMin && R < t.midRevMax)      return { label:'🟨中營收', cls:'tag-add200' };
@@ -7554,13 +7562,13 @@ let _growthNewConds=[];
 let _growthNewLabel='';
 let _growthNewCls='tag-add300';
 const GROWTH_FIELD_OPTS=[
-  {v:'G',l:'成長率%(G)'},{v:'R',l:'營收(R)'},{v:'P',l:'淨利率%(P)'},{v:'prevRev',l:'上期營收'},
-  {v:'adsFee',l:'廣告費(adsFee)'},{v:'clicks',l:'點擊數(clicks)'}
+  {v:'G',l:'成長率%'},{v:'R',l:'營收'},{v:'P',l:'淨利率%'},{v:'prevRev',l:'上期營收'},
+  {v:'adsFee',l:'廣告費'},{v:'clicks',l:'點擊數'}
 ];
 // 本清單由【內建標籤排除條件】與【自訂規則】兩個編輯器共用（condRowHtml / exRow），
 //   六個欄位兩邊的判定都吃得到（自訂規則的 vals 已補 adsFee/clicks，見 calcGrowthAnalysis）。
 //   ⚠ 空值語意兩邊不同：排除條件的 G/prevRev 缺值不塌 0（安全側）；自訂規則沿用既有的
-//     G??0 / prevRev??0 塌 0 —— 新加的 adsFee/clicks 在兩邊都走安全側。詳見該函式內兩處註解。
+//     Gpct??0 / prevRev??0 塌 0 —— 新加的 adsFee/clicks 在兩邊都走安全側。詳見該函式內兩處註解。
 function openGrowthSettings(shop){
   let ov=document.getElementById('growth-overlay');
   if(!ov){
@@ -7609,7 +7617,7 @@ function renderGrowthModalBody(){
   const condRows=_growthNewConds.map((c,i)=>condRowHtml(i,c)).join('');
   const trash=(label)=>`<button class="ana-rule-del" onclick="disableGrowthTag(decodeURIComponent('${encodeURIComponent(label)}'))" title="停用此標籤">🗑</button>`;
   const customRows=custom.length?custom.map((ct,i)=>{
-    const condDesc=ct.conds.map(c=>`${c.f} ${c.op} ${c.v}`).join(' 且 ');
+    const condDesc=_condDescText(ct.conds,GROWTH_FIELD_OPTS);
     return`<div class="ana-rule-row"><span class="ana-rule-tag ${ct.cls||'tag-add100'}">${ct.label}</span><span class="ana-rule-desc" style="font-size:12px;color:#6b7280">${condDesc}</span><button class="ana-rule-del" onclick="deleteCustomGrowthRule(${i})" title="刪除">🗑</button></div>`;
   }).join(''):`<div class="ana-custom-empty">尚無自訂標籤</div>`;
   const disabledSection=disabled.length?`<div class="ana-sec-hdr" style="margin-top:16px">已停用標籤</div>${disabled.map(l=>`<div class="ana-rule-row" style="opacity:.5"><span class="ana-rule-tag tag-low" style="min-width:auto;padding:4px 8px">${l}</span><span class="ana-rule-desc" style="font-size:12px;color:#9ca3af">已停用</span><button class="ana-rule-del" style="color:#10b981" onclick="restoreGrowthTag(decodeURIComponent('${encodeURIComponent(l)}'))" title="恢復">↩</button></div>`).join('')}`:'';
