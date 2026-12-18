@@ -2920,22 +2920,8 @@ function _sweepAllLocalReportsIntoPending(){
         }
         continue;
       }
-      // 酷澎報表：ec_coupang|<shop>|<YYYY-MM>（3 段）→ coupang_reports collection。段數守衛擋 4 段舊格式。
-      if(k&&cupIsReportKey(k)){
-        _pendingSyncKeys.add(k);
-        if(!(Store._mem&&Store._mem[k])){
-          try{ Store._mem=Store._mem||{}; Store._mem[k]=JSON.parse(localStorage.getItem(k)); }catch{}
-        }
-        continue;
-      }
-      // 酷澎退貨：ec_coupang_msf|<shop>|<src>（3 段）→ coupang_msf collection。
-      if(k&&cupIsMsfKey(k)){
-        _pendingSyncKeys.add(k);
-        if(!(Store._mem&&Store._mem[k])){
-          try{ Store._mem=Store._mem||{}; Store._mem[k]=JSON.parse(localStorage.getItem(k)); }catch{}
-        }
-        continue;
-      }
+      // 酷澎報表／退貨（#575）：localStorage 有 ≠ 待推，只收 ec_coupang_report_dirty 登記過的（迴圈後 _cupRdCollect）。
+      if(k&&_cupRdIsKey(k)) continue;
       // 酷澎備註：ec_coupang_note|<shop>|<month>（3 段）→ coupang_note collection。⚠ 只有持久 dirty（真編輯過還沒推）才進 pending——比照 ec_momo_products|（localStorage 存在≠待推，避免 stale 快照整包蓋回雲端）。
       if(k&&cupIsNoteKey(k)){
         if(_cupNoteKeyDirty(k)){
@@ -3001,6 +2987,7 @@ function _sweepAllLocalReportsIntoPending(){
     }
   }catch{}
   if(_REPORT_DIRTY_GATE){ try{ _reportDirtyCollect(); }catch(e){ console.error('[報表登記] 收集待推失敗',e); } }
+  try{ _cupRdCollect(); }catch(e){ console.error('[酷澎登記] 收集待推失敗',e); }
   // 商品調整（#436）：已搬通路的舊欄位有新東西（舊分頁寫的）→ 列入待推，syncNotesMerge 會補寫進新文件。還沒搬的通路這支回空。
   try{ if(typeof window.__growthResidueKeys==='function') window.__growthResidueKeys().forEach(k=>_pendingSyncKeys.add(k)); }catch{}
   // 優化紀錄（#436 第 ④ 塊）：同上。上面那條「localStorage 有就撿」的 key 也一樣由 momoSyncOptlog 決定路徑，已搬的店只寫新文件。
@@ -3023,6 +3010,7 @@ function _sweepAllLocalReportsIntoPending(){
 //   不套：蝦皮 ec|（不同 collection、整份覆蓋；只推 ec_report_dirty 登記過的，推送前不比雲端，兩台同改是後推者贏）、products/origins（自有 updatedAt 版本比對）、cost（read-merge-write）。
 async function _momoFullPushDeleteGuard(taskKeys){
   const skip=new Map();
+  const cloudNewer=new Set();   // 酷澎報表／退貨：因為雲端較新才擋的（提示文字不同）
   const keys=[...taskKeys];
   // app/profit 欄位一次讀齊（optlog/freight/rent/f1102/notes/edits/其他設定都是它的欄位）
   const isAppProfitField=k=>!k.startsWith('ec|') && !k.startsWith('ec_momo_products|') && !k.startsWith('ec_momo_moplus_origins|') && !k.startsWith('ec_momo_reconcile|') && !k.startsWith('ec_momo_s1103|') && !k.startsWith('ec_momo_e001|') && !cupIsReportKey(k) && !cupIsMsfKey(k) && !cupIsNoteKey(k) && !cupIsProductsKey(k) && k!=='ec_momo_cost_by_origin';
@@ -3075,9 +3063,16 @@ async function _momoFullPushDeleteGuard(taskKeys){
       else if(appProfit){ cloudV=appProfit[k]; }
     }catch(e){ cloudV=undefined; }
     if(cloudV===undefined || cloudV===null) continue;   // 雲端沒有＝純新增、不會刪
+    if(_cupRdIsKey(k)){   // #575：先拿掉計算欄位、updatedAt、ts 再比，否則內容一樣也會被算成「會刪雲端 N 筆」。雲端較新而且內容不同 ⇒ 一律不推
+      const a=cupRdComparable(localV), b=cupRdComparable(cloudV), wd=momoCloudDeleteCount(a, b);
+      if(_repTs(cloudV)>_repTs(localV) && _momoStableStr(_momoNorm(a))!==_momoStableStr(_momoNorm(b))){ skip.set(k, wd); cloudNewer.add(k); }
+      else if(wd>0) skip.set(k, wd);
+      continue;
+    }
     const wd=momoCloudDeleteCount(localV, cloudV);
     if(wd>0) skip.set(k, wd);
   }
+  skip.cloudNewer=cloudNewer;
   return skip;
 }
 // ══════ #501 唯讀帳號同步總閘（2026-11-19）══════
@@ -3141,9 +3136,11 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     const tasks=[];                 // { key, run:()=>Promise }：延遲執行，逐一 await（佇列深度恆為 1）
     const taskKeys=new Set();       // 當期 extra 已處置過的 key（排入推送、或封存 defer），pending 迴圈不再碰，避免同一個 key 排兩次 / defer 兩次（見下方 pending 迴圈開頭）
     const _reportSentTs=new Map();  // 報表 key → 這次推出去的 ts（收尾判斷推完了沒）
+    const _cupRdSentTs=new Map();   // 酷澎報表／退貨 key → 同上（#575）
     const skippedByDesign=[];       // filemeta：故意不上雲，安靜
     const skippedProblem=[];        // 讀不到 / 損毀 / 非物件：一定要浮上來
     if(_REPORT_DIRTY_GATE) _reportDirtyHold.forEach((why,k)=>{ if(why==='bad') skippedProblem.push({key:k,label:'本機讀不到',reason:'這份報表改過還沒推，但本機那份解不開，這次不推；請到淨利表重新產生'}); });
+    if(!(allowKeys instanceof Set)) _cupRdHold.forEach((why,k)=>{ if(why==='bad') skippedProblem.push({key:k,label:'本機讀不到',reason:'這份酷澎資料改過還沒推，但本機那份解不開，這次不推；請到酷澎頁重新上傳'}); });
     const _optlogMerges=[];         // optlog read-merge-write 併回雲端的筆數（{shop,n}）→ 「已合併雲端 N 筆」不靜默
     const _notesMerges=[];          // ec_notes（商品調整+廣告調整）dirty-scoped merge 保留下來的雲端獨有品號數（{key,n}）→ 「保留雲端 N 個品號」不靜默
     // ⚠ ec_edits 刻意用【獨立的桶】而不是併進 _notesMerges：兩者的 toast 文案不同
@@ -3340,7 +3337,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
         const parts=pk.split('|');   // ['ec_coupang', shop, 'YYYY-MM']
         const cShop=parts[1], cMonth=parts[2];
         const data=cupLoadReport(cShop, cMonth);   // 與預覽同源（_profitMem→_mem→localStorage）
-        if(window.__cloudCoupang && data && cShop && cMonth){ tasks.push({key:pk,run:()=>window.__cloudCoupang.setReport(cShop,cMonth,momoFsSanitizeDeep(data))}); }
+        if(window.__cloudCoupang && data && cShop && cMonth){ const out=cupStripDerived(data); _cupRdSentTs.set(pk,_repTs(out)); tasks.push({key:pk,run:()=>window.__cloudCoupang.setReport(cShop,cMonth,momoFsSanitizeDeep(out))}); }   // #575：計算欄位不上雲；out 是分派當下的拷貝
         else{ skippedProblem.push({key:pk,reason:'酷澎報表讀不到，或雲端層未就緒'}); }
         return;
       }
@@ -3348,7 +3345,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
         const parts=pk.split('|');   // ['ec_coupang_msf', shop, src]
         const cShop=parts[1], cSrc=parts[2];
         const data=cupLoadReturns(cShop, cSrc);   // 與預覽同源
-        if(window.__cloudCoupangMsf && data && cShop && cSrc){ tasks.push({key:pk,run:()=>window.__cloudCoupangMsf.setSrc(cShop,cSrc,momoFsSanitizeDeep(data))}); }
+        if(window.__cloudCoupangMsf && data && cShop && cSrc){ const out=cupStripDerived(data); _cupRdSentTs.set(pk,_repTs(out)); tasks.push({key:pk,run:()=>window.__cloudCoupangMsf.setSrc(cShop,cSrc,momoFsSanitizeDeep(out))}); }
         else{ skippedProblem.push({key:pk,reason:'酷澎退貨讀不到，或雲端層未就緒'}); }
         return;
       }
@@ -3442,7 +3439,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       try{
         const skipMap=await _momoFullPushDeleteGuard(new Set(tasks.map(t=>t.key)));
         if(skipMap && skipMap.size){
-          for(let i=tasks.length-1;i>=0;i--){ if(skipMap.has(tasks[i].key)){ skippedWillDelete.push({key:tasks[i].key, willDelete:skipMap.get(tasks[i].key)}); tasks.splice(i,1); } }
+          for(let i=tasks.length-1;i>=0;i--){ if(skipMap.has(tasks[i].key)){ const _wd={key:tasks[i].key, willDelete:skipMap.get(tasks[i].key)}; if(skipMap.cloudNewer&&skipMap.cloudNewer.has(tasks[i].key)) _wd.cloudNewer=true; skippedWillDelete.push(_wd); tasks.splice(i,1); } }
           console.warn('[syncToCloud] 全推刪除防護：跳過 '+skippedWillDelete.length+' 項（會刪雲端資料、未經預覽確認）：',skippedWillDelete);
         }
       }catch(e){ console.warn('[syncToCloud] 刪除防護計算失敗（保守起見不阻擋、照推）：',e); }
@@ -3487,8 +3484,8 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     if(tasks.length===0){
       // 沒有要送的 task —— 但有 skippedProblem / skippedWillDelete 一定要講，不能只說「沒有需要同步」（那正是舊 bug／靜默跳過）
       if(skippedWillDelete.length>0){   // 🛡 全部被刪除防護擋下 → 明確告知去預覽確認，絕不靜默
-        const detail=skippedWillDelete.map(x=>x.key+'：會刪雲端 '+x.willDelete+' 筆').join('\n');
-        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有項目未推送（保護雲端資料）',message:skippedWillDelete.length+' 項因為「會刪掉雲端資料（可能是同事的更新）」而未推送。\n請到該賣場的「同步預覽」逐項確認後再推。',detail,kind:'warn'});
+        const detail=skippedWillDelete.map(x=>x.key+'：'+(x.cloudNewer?'雲端比這台電腦的新':'會刪雲端 '+x.willDelete+' 筆')).join('\n');
+        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有項目未推送（保護雲端資料）',message:skippedWillDelete.length+' 項因為「'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪掉雲端資料':'會刪掉雲端資料')+'（可能是同事的更新）」而未推送。\n請到該賣場的「同步預覽」逐項確認後再推。',detail,kind:'warn'});
         else if(typeof showToast==='function') showToast(skippedWillDelete.length+' 項會刪雲端資料、未推送，請到同步預覽確認','error');
         _report('nothing',{skippedProblem,skippedByDesign,skippedNotDirty,skippedWillDelete,dirtyWriteFailures:dirtyFailSnap});
       }else if(skippedProblem.length>0){
@@ -3561,7 +3558,9 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     // 只清掉「這次真的推成功」的 key（ok）；失敗/讀不到/逐項勾選未選的一律留在 pending 下次再推
     //   報表：推送途中又改過（或唯讀）⇒ dirty 與 pending 都留著，下次推新版。
     const _repClean=new Set(ok.filter(k=>_reportSentTs.has(k)&&_reportPushedClean(k,_reportSentTs.get(k))));
-    ok.forEach(k=>{ if(_REPORT_DIRTY_GATE&&_reportSentTs.has(k)&&!_repClean.has(k)) return; _pendingSyncKeys.delete(k); });
+    const _cupClean=new Set(ok.filter(k=>_cupRdSentTs.has(k)&&_cupRdPushedClean(k,_cupRdSentTs.get(k))));   // 酷澎報表／退貨：同一條規則（#575）
+    ok.forEach(k=>{ if(_REPORT_DIRTY_GATE&&_reportSentTs.has(k)&&!_repClean.has(k)) return; if(_cupRdSentTs.has(k)&&!_cupClean.has(k)) return; _pendingSyncKeys.delete(k); });
+    _cupClean.forEach(k=>{ _cupRdDirtyDelIfTs(k,_cupRdSentTs.get(k)); });
     _repClean.forEach(k=>{ _reportDirtyDelIfTs(k,_reportSentTs.get(k)); });
     //   ⚠ 兩份 dirty（key 級 ec_notes_dirty / 品號級 ec_notes_items_dirty）【必須同生同滅】，
     //     所以刻意寫在同一個 callback 的相鄰兩行：同一個觸發來源（ok＝這次真的推成功的 key）、
@@ -3613,7 +3612,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       if(_prodWarn) lines.push('［未上雲·商品主檔］'+_prodDirtyShops.join('、')+'：期別/銷售留在本機、未推上雲');   // 根治 2b：products 專屬（不混進下面通用項）
       failed.forEach(f=>lines.push(f.rfKind==='undetermined' ? ('［本機與雲端不同·未覆蓋］'+f.key+'：無法判斷新舊，請負責的同事重新上傳正確的檔案') : ((f.rfKind==='cloudnewer'?'［雲端較新·未覆蓋］':'［失敗］')+f.key+'：'+f.msg)));
       skippedProblem.forEach(p=>lines.push('［'+(p.label||'讀不到')+'］'+p.key+'：'+p.reason));   // label：MOMO 刪除防線／商品主檔讀不到；其餘照舊「讀不到」
-      skippedWillDelete.forEach(x=>lines.push('［保護未推］'+x.key+'：會刪雲端 '+x.willDelete+' 筆（可能是同事的更新）'));
+      skippedWillDelete.forEach(x=>lines.push('［保護未推］'+x.key+'：'+(x.cloudNewer?'雲端比這台電腦的新':'會刪雲端 '+x.willDelete+' 筆')+'（可能是同事的更新）'));
       dirtyFailKeys.forEach(k=>lines.push('［登記失敗］'+k+(ok.indexOf(k)>=0?'（本次已重新推送，警告不再出現）':'（尚未重新推送，警告會持續出現）')));
       let msg='成功 '+ok.length+' 筆。';
       if(_prodWarn) msg+='\n\n⚠ '+_prodWarn;   // 根治 2b：products 未上雲擺最前面、最顯眼（這正是 2026-08 靜默漏掉的那條）
@@ -3623,7 +3622,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       if(_rfNewer.length) msg+='\n'+_rfNewer.length+' 份對帳／運費雲端比你本機新，沒有覆蓋（已把雲端版本寫回本機，畫面重新整理就是新版）；若確定要用自己的版本，請重新上傳後再同步。';
       if(failed.length-_rfNewer.length-_rfUndet.length>0) msg+='\n'+(failed.length-_rfNewer.length-_rfUndet.length)+' 筆沒推上雲端，資料還在本機 → 重整前請先匯出 Excel 備份，稍後再按同步重試。';
       if(skippedProblem.length) msg+='\n'+skippedProblem.length+' 筆在本機讀不到（可能損毀）→ 請到淨利表重新產生這些報表。';
-      if(skippedWillDelete.length) msg+='\n'+skippedWillDelete.length+' 項因會刪除雲端資料（可能是同事的更新）而未推送 → 請到該賣場的「同步預覽」逐項確認後再推。';
+      if(skippedWillDelete.length) msg+='\n'+skippedWillDelete.length+' 項因'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪除雲端資料':'會刪除雲端資料')+'（可能是同事的更新）而未推送 → 請到該賣場的「同步預覽」逐項確認後再推。';
       if(dirtyFailKeys.length){
         const _dfUnhealed=dirtyFailKeys.filter(k=>ok.indexOf(k)<0), _dfHealed=dirtyFailKeys.filter(k=>ok.indexOf(k)>=0);
         if(_dfUnhealed.length) msg+='\n'+_dfUnhealed.length+' 把資料先前的「待同步登記」寫入失敗（多半是儲存空間滿了）→ 那些調整/編輯【沒有】被推上雲。請先清出空間、重打受影響的那幾筆再按同步；在此之前每次同步都會出現本提醒。';
@@ -18456,6 +18455,7 @@ function momoPendingProducts(pk){
 // bounce-back 守衛（給 firebase.js 的 momo_products 訂閱呼叫；邏輯放這裡才讀得到私有 _pendingSyncKeys）：
 //   本機有未同步變更（pending）或剛存過 → 雲端 echo 不覆蓋 _profitMem，保住本機版本。
 window.__momoShouldSkipCloudOverwrite=function(k){
+  try{ if(_cupRdIsKey(k) && !_cupRdHold.has(k) && _cupRdDirtyHas(k)) return true; }catch{}   // #575：酷澎報表／退貨改過還沒推（跨重整）→ 畫面留本機那份
   //   F3（2026-11-02）：origins（ec_momo_moplus_origins|）只認「dirty」（持久化註冊表，或本 session 存過還沒推的記憶體標記），不再因為「在 _pendingSyncKeys」就略過：
   //     pending 可能只是被同步預覽／舊版 sweep 撿進來、或 dirty 已自癒清掉但 pending 還留著 → 之後雲端更新被整個 session 擋掉、本機記憶體落後雲端。
   //     真有未推的本機編輯一定是 dirty（momoSaveMoPlusOriginsDoc 存檔必標），照樣受保護；其他 key 類型行為不變。
@@ -21786,7 +21786,7 @@ function _momoSyncPendingCount(){
   try{
     for(let i=0;i<localStorage.length;i++){
       const k=localStorage.key(i); if(!k) continue;
-      if((k.startsWith('ec_momo_products|') && _prodDirtySet.has(k)) ||(_momoRfIsKey(k) && _momoRfDirtyHas(k)) || k.startsWith('ec_momo_c1105_ship|') || k.startsWith('ec_momo_moplus_orders|') || k.startsWith('ec_momo_moplus_unreg|') || k.startsWith('ec_momo_rent|') || k.startsWith('ec_momo_f1102|') || k.startsWith('ec_momo_s1103|') || (k.startsWith('ec_momo_optlog|') && !cupIsOptlogKey(k)) || (k.startsWith('ec_momo_moplus_origins|') && _momoOIsDirty(k)) /* 酷澎優化紀錄（麻吉／露營館）改由酷澎鈕推、這裡不算；origins：與 sweep 逐條同條件（dirty 才算，F2） */ || momoIsShardedE001Key(k) || cupIsReportKey(k) || cupIsMsfKey(k) || (cupIsNoteKey(k) && _cupNoteKeyDirty(k)) || (k==='ec_momo_cost_by_origin' && _costDirty)   /* #491：cost 只有 dirty 非空才算（與 sweep 同判準 momoCostDirtyGet().length>0）。cost 已上雲：計入待推數（meta 隨 cost 一起、不單列）；E001 用 sharded 判準擋 2 段殘留；酷澎報表/退貨用 3 段守衛；酷澎備註另加 dirty 閘（localStorage 存在≠待推、只有真編輯過還沒推才亮鈕） */
+      if((k.startsWith('ec_momo_products|') && _prodDirtySet.has(k)) ||(_momoRfIsKey(k) && _momoRfDirtyHas(k)) || k.startsWith('ec_momo_c1105_ship|') || k.startsWith('ec_momo_moplus_orders|') || k.startsWith('ec_momo_moplus_unreg|') || k.startsWith('ec_momo_rent|') || k.startsWith('ec_momo_f1102|') || k.startsWith('ec_momo_s1103|') || (k.startsWith('ec_momo_optlog|') && !cupIsOptlogKey(k)) || (k.startsWith('ec_momo_moplus_origins|') && _momoOIsDirty(k)) /* 酷澎優化紀錄（麻吉／露營館）改由酷澎鈕推、這裡不算；origins：與 sweep 逐條同條件（dirty 才算，F2） */ || momoIsShardedE001Key(k) || (k==='ec_momo_cost_by_origin' && _costDirty)   /* #491：cost 只有 dirty 非空才算（與 sweep 同判準 momoCostDirtyGet().length>0）。cost 已上雲：計入待推數（meta 隨 cost 一起、不單列）；E001 用 sharded 判準擋 2 段殘留。酷澎報表、退貨、備註不算（#575）：MOMO 預覽不列它們，算進來鈕會亮、點開卻是空的 */
          || (k.startsWith('ec_notes|') && /_growth$/.test(k) && notesDirtyHas(k))   /* 商品調整：與 sweep 逐條同條件（dirty 才算）。廣告調整不算——它走 syncToCloud 的當期閘門，不經 sweep */
          || k.startsWith('ec_split|')   /* 拆分試算：與 sweep 逐條同條件（只看前綴、沒有 dirty 閘）。判準要與那邊逐字相同，見 _sweepAllLocalReportsIntoPending 的 ec_split 分支 */
          || (k.startsWith('ec|') && !k.startsWith('ec|filemeta|') && (!_REPORT_DIRTY_GATE || (_repIn(k) && !_reportDirtyHold.has(k))))) keys.add(k);
@@ -21929,7 +21929,7 @@ function _momoCollectPending(shop){
     if(pk.startsWith('ec_momo_products|')){ val=momoPendingProducts(pk); }   // 與同步推送同源（_mem→localStorage），保證預覽比對的==推的
     else if(pk.startsWith('ec_momo_moplus_origins|')){ const pp=pk.split('|'); val=momoLoadMoPlusOriginsDoc(pp[1],pp[2]); }   // 與 push（momoLoadMoPlusOriginsDoc）同源
     else if(pk.startsWith('ec_momo_e001|')){ const pp=pk.split('|'); val=momoLoadE001Doc(pp[1],pp[2]); }   // 與 push（momoLoadE001Doc）同源
-    else if(cupIsReportKey(pk)){ const pp=pk.split('|'); val=cupLoadReport(pp[1],pp[2]); }   // 酷澎報表：與 push（cupLoadReport）同源
+    else if(cupIsReportKey(pk)){ const pp=pk.split('|'); val=cupStripDerived(cupLoadReport(pp[1],pp[2])); }   // 酷澎報表：與 push 同源，同樣拿掉計算欄位
     else if(cupIsMsfKey(pk)){ const pp=pk.split('|'); val=cupLoadReturns(pp[1],pp[2]); }     // 酷澎退貨：與 push（cupLoadReturns）同源
     else if(cupIsNoteKey(pk)){ val=cupNoteForPush(pk)||{}; }                                  // 酷澎備註：與 push（cupNoteForPush，_mem→localStorage）同源
     else if(pk.startsWith('ec_momo_optlog|')){ val=_optlogLocalForPush(pk.slice('ec_momo_optlog|'.length)); }   // 優化紀錄：與 push（momoSyncOptlog）同源
@@ -21955,6 +21955,12 @@ async function momoOpenSyncPreview(shop, opts){
     else if(typeof showToast==='function') showToast('雲端未連線','error');
     return;
   }
+  if(opts && opts.scope==='coupang'){   // #575：既有本機暫存還沒比對完的先比，再列清單（讀雲端最多等 8 秒）
+    const left=await _cupRdSettle(8000);
+    if(left>0 && typeof showToast==='function') showToast(left+' 份酷澎本機資料還讀不到雲端、無法比對，這次沒有列出；本機資料沒動','warn',6000);
+    const bad=[..._cupRdHold].filter(x=>x[1]==='bad').length;
+    if(bad && typeof showToast==='function') showToast('⚠ '+bad+' 份酷澎資料改過還沒推，但本機那份讀不到，請重新上傳','error',8000);
+  }
   let items=_momoCollectPending(shop);
   // 酷澎分頁入口（opts.scope==='coupang'）：收集後只留酷澎三 kind ＋該賣場（key 第 2 段），
   //   其餘通路（MOMO/蝦皮）的 pending 不進此預覽也不會被推 → 保證「只推酷澎」。
@@ -21964,7 +21970,7 @@ async function momoOpenSyncPreview(shop, opts){
     items=items.filter(it=>((it.kind==='酷澎報表'||it.kind==='酷澎退貨'||it.kind==='酷澎備註'||it.kind==='酷澎商品主檔'||cupIsOptlogKey(it.key)) && (!only || String(it.key).split('|')[1]===only))
       || (it.kind==='MOMO成本表' && _cupCostNeedsPush()));   // 2026-11-18：酷澎優化紀錄（該賣場）＋共用成本表（dirty 才列，同 #491）也由酷澎鈕推
   }
-  else items=items.filter(it=>it.kind!=='酷澎商品主檔' && !cupIsOptlogKey(it.key));   // PR-C2：酷澎商品主檔只在酷澎同步鈕的預覽出現（MOMO／蝦皮預覽沒勾到 ⇒ syncToCloud 也不會跑它）；2026-11-18：酷澎優化紀錄同理
+  else items=items.filter(it=>_pendingKeyOwner(it.key)!=='coupang' && !cupIsOptlogKey(it.key));   // #575：酷澎報表、退貨、備註也只在酷澎預覽列（不列 ⇒ 沒勾到 ⇒ 不推）。   // PR-C2：酷澎商品主檔只在酷澎同步鈕的預覽出現（MOMO／蝦皮預覽沒勾到 ⇒ syncToCloud 也不會跑它）；2026-11-18：酷澎優化紀錄同理
   let cloud={};
   try{ const snap=await window.__cloudProfit.getDoc(); cloud=snap.exists()?(snap.data()||{}):{}; }
   catch(e){ const m=(e&&e.message)||String(e); if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'讀取雲端失敗',message:'無法讀取雲端現況，請稍後再試。',detail:m,kind:'error'}); else if(typeof showToast==='function') showToast('讀取雲端失敗','error'); return; }
@@ -22162,8 +22168,10 @@ async function momoOpenSyncPreview(shop, opts){
       if(cc&&cc.__error){ it.status='readfail'; it.cloudCount=null; return; }
       if(cc===undefined){ it.status='new'; it.cloudCount=0; return; }
       // ⚠ 只比 rows（setReport 會加 updatedAt、且各存都有本機 ts）→ 不 strip 會永遠 diff（比照 moplus_origins 的版本戳處理）。
-      const lr=(it.localVal&&it.localVal.rows)||[], cr=(cc&&cc.rows)||[];
-      it._cloudVal=cc; it.cloudCount=cr.length; it.status=_eq(lr,cr)?'same':'diff';
+      //   #575：兩邊都拿掉計算欄位再比；內容不同而且雲端 ts 較新 ⇒ 標紅、預設不勾。
+      const lr=cupRdComparable(it.localVal), cr=cupRdComparable(cc);
+      it._cloudVal=cr; it.cloudCount=cr.rows.length; it.status=cupRdReportSame(lr,cr)?'same':'diff';
+      if(it.status==='diff'){ it.diff=cupRdRowsDiff(lr,cr); if(_repTs(cc)>_repTs(it.localVal)) it.conflict=true; }
       return;
     }
     if(it.kind==='酷澎退貨'){
@@ -22174,6 +22182,7 @@ async function momoOpenSyncPreview(shop, opts){
       const pick=o=>({byOrder:(o&&o.byOrder)||{}, returnTotal:(o&&o.returnTotal)||0});
       it._cloudVal=mc; it.cloudCount=Object.keys((mc&&mc.byOrder)||{}).length;
       it.status=_eq(pick(it.localVal),pick(mc))?'same':'diff';
+      if(it.status==='diff' && _repTs(mc)>_repTs(it.localVal)) it.conflict=true;   // #575
       return;
     }
     if(it.kind==='酷澎備註'){
@@ -22202,7 +22211,7 @@ async function momoOpenSyncPreview(shop, opts){
   //   防的是未來又有 key 搬走、預覽讀取端沒跟上（第 5 次）→ 整包覆蓋 + 雲端誤判 0 = 靜默資料損失。cost_by_origin 已是 localonly、不套此規則。
   items.forEach(it=>{ if(it.status==='new' && (it.localCount||0)>500 && it.kind!=='酷澎商品主檔') it.suspicious=true; });
   // 差異明細掛到每筆 diff item（modal 顯示 + 報告都用）
-  items.forEach(it=>{ if(it.status==='diff' && it.kind!=='酷澎商品主檔'){ try{ it.diff=momoDiffDetail(it.localVal, it._cloudVal); }catch(e){ it.diffErr=String(e&&e.message||e); } } });
+  items.forEach(it=>{ if(it.status==='diff' && it.kind!=='酷澎商品主檔' && !it.diff){ try{ it.diff=momoDiffDetail(it.localVal, it._cloudVal); }catch(e){ it.diffErr=String(e&&e.message||e); } } });
   // 臨時止血：算「這次推會從雲端刪掉幾筆」（雲端有本機無）。>0 → 預設不勾＋紅字警告。
   //   products/原廠成本（商品主檔/MO+逐列成本）不套：它們有自己的 updatedAt 版本比對（conflict），行為不變。
   items.forEach(it=>{ it.willDelete=0; it.willMerge=0;
@@ -22312,8 +22321,8 @@ function momoRenderSyncPreviewModal(shop, items, opts){
   ov.innerHTML=`<div style="background:#fff;border-radius:12px;max-width:820px;width:100%;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.25)">
     <div style="padding:16px 20px;border-bottom:1px solid #eef0f2;font-size:15px;font-weight:700">同步預覽 — 勾選要推送到雲端的項目</div>
     <div style="padding:12px 20px;overflow:auto">
-      <div style="font-size:12px;color:#6b7280;margin-bottom:10px;line-height:1.6">只列出<b>有變更</b>（新增／內容不同）的項目，預設全勾；無變更／本機輔助表收在下方。<b>商品主檔</b>有版本比對（雲端較新會標紅、預設不勾）；<b>其他項目（月對帳／排行榜／運費…）為整包覆蓋、無版本比對</b>，請確認不會蓋掉同事的更新。<br>⚠ 差異明細顯示的是<b>「本機現值 ｜ 雲端現值」</b>（非「將變成」）；<b>勾選推送＝該筆雲端整包覆蓋成本機的值</b>。</div>
-      ${anyConflict?`<div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#dc2626;line-height:1.6">🚫 有項目<b>雲端較新</b>（你載入後雲端又被人更新過，可能是同事推的）——這些列<b>預設不勾</b>、避免用你的舊資料蓋掉同事的更新。建議<b>重新整理</b>拿到最新雲端後再改。若你確定要覆蓋，需手動勾選並二次確認。</div>`:''}
+      <div style="font-size:12px;color:#6b7280;margin-bottom:10px;line-height:1.6">只列出<b>有變更</b>（新增／內容不同）的項目，預設全勾；無變更／本機輔助表收在下方。<b>商品主檔</b>有版本比對（雲端較新會標紅、預設不勾）；<b>${_isCup?'酷澎報表、退貨會比雲端新舊（雲端較新會標紅、預設不勾），勾了就是整份覆蓋':'其他項目（月對帳／排行榜／運費…）為整包覆蓋、無版本比對'}</b>，請確認不會蓋掉同事的更新。<br>⚠ 差異明細顯示的是<b>「本機現值 ｜ 雲端現值」</b>（非「將變成」）；<b>勾選推送＝該筆雲端整包覆蓋成本機的值</b>。</div>
+      ${anyConflict?`<div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#dc2626;line-height:1.6">🚫 有項目<b>雲端較新</b>（你載入後雲端又被人更新過，可能是同事推的）——這些列<b>預設不勾</b>、避免用你的舊資料蓋掉同事的更新。${_isCup?'如果不是你剛剛上傳的，<b>不要勾</b>。':'建議<b>重新整理</b>拿到最新雲端後再改。'}若你確定要覆蓋，需手動勾選並二次確認。</div>`:''}
       ${anyWillDelete?`<div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#dc2626;line-height:1.6">🗑 有項目<b>雲端有、本機沒有的資料</b>（可能是同事今天做的、你本機還沒載到）——這是<b>整包覆蓋、無 per-key 合併</b>，推了會把那些筆<b>刪掉</b>。這些列<b>預設不勾</b>；點該列「展開」看是哪幾筆。建議<b>重新整理</b>拿到最新雲端後再推；若確定要覆蓋，需手動勾選並二次確認。</div>`:''}
       ${anySuspicious?`<div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#dc2626;line-height:1.6">🚨 有項目<b>本機筆數很多、雲端卻讀到 0</b>——很可能是<b>雲端讀取失敗</b>（不是真的新增）。整包推上去會<b>清空雲端</b> → 這些列<b>預設不勾</b>，請先確認雲端真的沒有、或重新整理後再推。</div>`:''}
       ${anyDiff?`<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#9a3412;line-height:1.6">⚠️ 有項目<b>內容不同</b>——點該列「展開」看差在哪個 SKU/欄位，確認是你要覆蓋的再保持勾選。</div>`:''}
@@ -29271,6 +29280,236 @@ function cupReportKey(shop,month){ return 'ec_coupang|'+shop+'|'+cupNormMonth(mo
 function cupMsfKey(shop,src){ return 'ec_coupang_msf|'+shop+'|'+cupNormMonth(src); }                 // 退貨 key（每來源月一份，比照 momo_e001）
 function cupIsReportKey(k){ return typeof k==='string' && k.startsWith('ec_coupang|') && k.split('|').length===3; }        // 3 段守衛：擋 4 段舊格式
 function cupIsMsfKey(k){ return typeof k==='string' && k.startsWith('ec_coupang_msf|') && k.split('|').length===3; }
+// ══════ 酷澎報表（ec_coupang|）／退貨（ec_coupang_msf|）的「本機改過、還沒推」登記（#575，persisted，跨重整）══════
+//  跟蝦皮報表 ec_report_dirty 同一套規則：形狀 { key: 存檔當下的 ts }；存檔才登記，推成功而且推出去的 ts 等於登記的 ts 才清。
+//  localStorage 有 ≠ 待推：之前 sweep 看到本機有就推，留著舊暫存的電腦在任何一頁按同步都會把舊報表帶上去。
+//  key 名含 dirty：一鍵釋出空間會自動保護。備註（ec_coupang_note|）另有自己的兩層 dirty，這裡只負責開頁撿回。
+const _CUP_RD_DIRTY_LS='ec_coupang_report_dirty';
+const _CUP_RD_MIGRATED_LS='ec_coupang_report_dirty_migrated_v1';   // '1'＝部署前的本機暫存已比對完
+const _cupRdHold=new Map();          // 登記裡有、但本機那份不能代表登記的版本：'bad'＝解不開；'lost'＝沒有或比登記舊。不擋雲端、不推。
+const _cupRdLocalFail=new Set();     // 登記寫不進去的 key（只活在這次開頁），靠 _pendingSyncKeys 撐到推送
+const _cupRdDecided=new Set();       // 這次開頁已判斷完的既有暫存
+const _cupRdResult={registered:[],skipped:[],reported:[],wait:[]};
+let _cupRdRunP=null;
+function _cupRdIsKey(k){ return cupIsReportKey(k)||cupIsMsfKey(k); }
+/* CUP-DIRTY-PURE-BEGIN（node 測試 scripts/coupang-dirty.test.cjs 會擷取這一段，只能放純函式與常數）*/
+// 報表列的計算欄位：cupEnrichRows 與總表重畫時直接寫在記憶體的列上（note 從備註文件帶進來）。不上雲、不參與比對。
+const CUP_DERIVED_FIELDS=['cost','costStatus','gross','grossRate','tax','net','netRate','note'];
+// 回拷貝，不動原物件；退貨（沒有 rows）只拿掉 updatedAt。
+function cupStripDerived(d){
+  if(d===null||typeof d!=='object'||Array.isArray(d)) return d;
+  const out=Object.assign({},d); delete out.updatedAt;
+  if(Array.isArray(d.rows)) out.rows=d.rows.map(r=>{ if(r===null||typeof r!=='object') return r; const c=Object.assign({},r); CUP_DERIVED_FIELDS.forEach(f=>{ delete c[f]; }); return c; });
+  return out;
+}
+// 比對用：再拿掉 ts；庫存沒填（null）跟沒有這一欄當成一樣（重畫會補 null）。報表一定有 rows。
+function cupRdComparable(d){
+  const isObj=d!==null&&d!==undefined&&typeof d==='object'&&!Array.isArray(d);
+  const c=isObj?cupStripDerived(d):{};
+  delete c.ts;
+  if(isObj&&d.byOrder) return c;
+  c.rows=(Array.isArray(c.rows)?c.rows:[]).map(r=>{ if(r&&r.stock==null){ const x=Object.assign({},r); delete x.stock; return x; } return r; });
+  return c;
+}
+function cupRdShapeOk(isMsf,d){
+  if(d===null||d===undefined||typeof d!=='object'||Array.isArray(d)) return false;
+  return isMsf ? !!(d.byOrder&&typeof d.byOrder==='object') : Array.isArray(d.rows);
+}
+// 既有暫存要不要登記。x={localOk, localTs, cloudKnown, cloudExists, cloudTs}；ts 沒有就傳 0。
+//   雲端沒有、或本機 ts 較新 ⇒ register；雲端較新或相同 ⇒ skip；不知道雲端是什麼 ⇒ wait（🔴 不能當成雲端沒有）；本機解不開 ⇒ report。
+function cupRdDecide(x){
+  if(!x.localOk) return {act:'report',reason:'本機解不開或不是酷澎資料'};
+  if(!x.cloudKnown) return {act:'wait',reason:'讀不到雲端'};
+  if(!x.cloudExists) return {act:'register',reason:'雲端沒有'};
+  if(x.localTs>x.cloudTs) return {act:'register',reason:'本機較新'};
+  return {act:'skip',reason:x.localTs===x.cloudTs?'時間相同':'雲端較新'};
+}
+const _cupRdNos=d=>(Array.isArray(d.orderNos)?d.orderNos:[]).map(String).sort();
+// a、b＝cupRdComparable 的結果。訂單清單也算（退貨歸期靠它），順序不同不算差異。
+function cupRdReportSame(a,b){
+  const st=v=>(v===null||typeof v!=='object')?JSON.stringify(v===undefined?null:v):Array.isArray(v)?'['+v.map(st).join(',')+']':'{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+st(v[k])).join(',')+'}';
+  return st(a.rows)===st(b.rows) && st(_cupRdNos(a))===st(_cupRdNos(b));
+}
+// 預覽「展開看差異」：逐商品（原廠編號）講，形狀同 momoDiffDetail。
+function cupRdRowsDiff(a0,b0){
+  const local=a0.rows, cloud=b0.rows, la=_cupRdNos(a0), lb=_cupRdNos(b0);
+  const str=v=>JSON.stringify(v===undefined?null:v), show=v=>(v==null||v==='')?'（空）':String(v).slice(0,24);
+  const idx=a=>{ const m=new Map(); (a||[]).forEach(r=>{ if(r) m.set(String(r.code),r); }); return m; };
+  const L=idx(local), C=idx(cloud), samples=[]; let total=0;
+  new Set([...L.keys(),...C.keys()]).forEach(code=>{
+    const a=L.get(code), b=C.get(code), item=code||'（沒有原廠編號）';
+    if(!a||!b){ total++; if(samples.length<20) samples.push({item,field:'(整筆)',desc:a?'本機有、雲端缺':'雲端有、本機缺'}); return; }
+    const ks=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(f=>str(a[f])!==str(b[f]));
+    if(!ks.length) return;
+    total++;
+    ks.slice(0,3).forEach(f=>{ if(samples.length<20) samples.push({item,field:f,desc:'本機 '+show(a[f])+' ｜ 雲端 '+show(b[f]),local:show(a[f]),cloud:show(b[f])}); });
+  });
+  if(JSON.stringify(la)!==JSON.stringify(lb)){ total++; if(samples.length<20) samples.push({item:'訂單清單',field:'(整份)',desc:'本機 '+la.length+' 筆 ｜ 雲端 '+lb.length+' 筆',local:la.length+' 筆',cloud:lb.length+' 筆'}); }   // 只講筆數，不列訂單編號
+  return {total,samples};
+}
+/* CUP-DIRTY-PURE-END */
+// 回 { state:'ok'|'bad'|'blocked', map, raw? }。不存在＝正常空狀態。絕不丟錯。
+function _cupRdDirtyRead(){
+  let raw=null;
+  try{ raw=localStorage.getItem(_CUP_RD_DIRTY_LS); }catch(e){ return {state:'blocked',map:{}}; }
+  if(raw===null) return {state:'ok',map:{}};
+  try{
+    const m=JSON.parse(raw);
+    if(m!==null&&typeof m==='object'&&!Array.isArray(m)&&Object.values(m).every(v=>typeof v==='number')) return {state:'ok',map:m};
+  }catch(e){}
+  return {state:'bad',map:{},raw};
+}
+// 登記損毀：清空並拿掉「已比對完」旗標，重新用 ts 比一次，本機較新的會被找回來。
+function _cupRdDirtyRecover(r){
+  if(!r||r.state!=='bad') return;
+  console.error('[酷澎登記] '+_CUP_RD_DIRTY_LS+' 內容損毀，已清空並重新比對本機資料。原始內容：',r.raw);
+  try{ localStorage.setItem(_CUP_RD_DIRTY_LS,'{}'); }catch(e){}
+  try{ localStorage.removeItem(_CUP_RD_MIGRATED_LS); }catch(e){}
+  _cupRdDecided.clear();
+}
+function _cupRdDirtyAdd(k,ts){
+  try{
+    const r=_cupRdDirtyRead();
+    if(r.state==='blocked') throw new Error('localStorage 讀不到');
+    if(r.state==='bad') _cupRdDirtyRecover(r);
+    r.map[k]=ts;
+    localStorage.setItem(_CUP_RD_DIRTY_LS,JSON.stringify(r.map));
+    _cupRdLocalFail.delete(k);
+    return true;
+  }catch(e){
+    console.error('[酷澎登記] 寫入失敗，這份資料的待同步標記沒存下來：',k,e);
+    _cupRdLocalFail.add(k);
+    _dirtyFailAdd('cupReportDirty',k,e);
+    return false;
+  }
+}
+function _cupRdDirtyHas(k){ return Object.prototype.hasOwnProperty.call(_cupRdDirtyRead().map,k); }
+// 只有登記的 ts 還是 ts 才刪（推送途中又存過就留著）。
+function _cupRdDirtyDelIfTs(k,ts){
+  const r=_cupRdDirtyRead();
+  if(r.state!=='ok'||r.map[k]!==ts) return;
+  delete r.map[k];
+  try{ localStorage.setItem(_CUP_RD_DIRTY_LS,JSON.stringify(r.map)); }catch(e){ console.error('[酷澎登記] 清除失敗（下次同步會多推一次）：',k,e); }
+}
+function _cupRdLocal(k){ let raw=null; try{ raw=localStorage.getItem(k); }catch(e){ return {state:'blocked'}; }
+  if(raw===null) return {state:'absent'};
+  try{ const v=JSON.parse(raw); if(cupRdShapeOk(cupIsMsfKey(k),v)) return {state:'ok',value:v}; }catch(e){}
+  return {state:'bad'}; }
+function _cupRdToMem(k,v){ try{ Store._profitMem=Store._profitMem||{}; Store._profitMem[k]=v; }catch(e){} try{ Store._mem=Store._mem||{}; Store._mem[k]=v; }catch(e){} }
+// 把登記的版本放進記憶體（畫面、預覽、推送都先讀 _profitMem；雲端快照可能先到）。回 'mem'|'local'|'lost'|'bad'|'blocked'。
+function _cupRdHydrate(k,regTs){
+  const mem=Store._profitMem&&Store._profitMem[k];
+  if(cupRdShapeOk(cupIsMsfKey(k),mem)&&(_repTs(mem)===regTs||_cupRdLocalFail.has(k))){ _cupRdHold.delete(k); return 'mem'; }
+  const L=_cupRdLocal(k);
+  if(L.state==='blocked') return 'blocked';
+  if(L.state==='bad'){ _cupRdHold.set(k,'bad'); return 'bad'; }
+  if(L.state==='absent'||_repTs(L.value)<regTs){ _cupRdHold.set(k,'lost'); return 'lost'; }
+  if(_repTs(L.value)>regTs) _cupRdDirtyAdd(k,_repTs(L.value));   // 別的分頁剛存的比登記新
+  _cupRdToMem(k,L.value);
+  _cupRdHold.delete(k);
+  return 'local';
+}
+// 同步前（sweep）：只收登記過的；不在登記裡的待推是別的分頁推完清掉的，也拿掉（登記寫不進去的例外）。
+function _cupRdCollect(){
+  const r=_cupRdDirtyRead();
+  if(r.state==='blocked') return;
+  if(r.state==='bad') _cupRdDirtyRecover(r);
+  _pendingSyncKeys.forEach(k=>{ if(_cupRdIsKey(k)&&!Object.prototype.hasOwnProperty.call(r.map,k)&&!_cupRdLocalFail.has(k)) _pendingSyncKeys.delete(k); });
+  Object.keys(r.map).forEach(k=>{
+    if(!_cupRdIsKey(k)) return;
+    const st=_cupRdHydrate(k,r.map[k]);
+    if(st==='mem'||st==='local') _pendingSyncKeys.add(k);
+    else if(st!=='blocked') _pendingSyncKeys.delete(k);
+  });
+  _cupRdMigrateRun();
+}
+// 推出去的 ts 就是目前最新的版本，才算推完。唯讀帳號的寫入被換成空函式、一樣回成功，所以唯讀一律不算。
+function _cupRdPushedClean(k,ts){
+  if(window.App&&typeof App.isReadOnly==='function'&&App.isReadOnly()) return false;
+  if(_repTs(Store._profitMem&&Store._profitMem[k])!==ts) return false;
+  const r=_cupRdDirtyRead();
+  return r.state==='ok'&&(!Object.prototype.hasOwnProperty.call(r.map,k)||r.map[k]===ts);
+}
+// 要比雲端的 key：部署前留下、沒有登記的暫存（旗標設了就不再找），加上登記裡沒存穩的（'lost'）。列舉失敗回 null。
+function _cupRdCandidates(){
+  const r=_cupRdDirtyRead(); if(r.state==='blocked') return null;
+  const out=[];
+  _cupRdHold.forEach((why,k)=>{ if(why==='lost') out.push(k); });
+  try{
+    if(localStorage.getItem(_CUP_RD_MIGRATED_LS)==='1') return out;
+    for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i);
+      if(_cupRdIsKey(k)&&!_cupRdDecided.has(k)&&!Object.prototype.hasOwnProperty.call(r.map,k)) out.push(k); }
+  }catch(e){ return null; }
+  return out;
+}
+// 讀一次雲端這一份。離線時 SDK 可能拿快取回答，那不算數（尤其「沒有這份文件」）⇒ known:false。
+async function _cupRdCloud(k){
+  const p=k.split('|'), o=cupIsMsfKey(k)?window.__cloudCoupangMsf:window.__cloudCoupang;
+  if(!o||typeof o.getDoc!=='function') return {known:false};
+  try{
+    const s=await o.getDoc(p[1],p[2]);
+    if(!s||typeof s.exists!=='function'||(s.metadata&&s.metadata.fromCache)) return {known:false};
+    return s.exists()?{known:true,exists:true,ts:_repTs(s.data()||{})}:{known:true,exists:false,ts:0};
+  }catch(e){ return {known:false}; }
+}
+async function _cupRdJudge(k){
+  const lost=_cupRdHold.get(k)==='lost', c=await _cupRdCloud(k);
+  // 等雲端的時候可能又存過（或別的分頁存過）⇒ 以現在的狀態為準
+  const r=_cupRdDirtyRead(); if(r.state!=='ok') return false;
+  const reg=Object.prototype.hasOwnProperty.call(r.map,k);
+  if(lost ? (!reg||_cupRdHold.get(k)!=='lost') : reg){ _cupRdDecided.add(k); return false; }
+  const L=_cupRdLocal(k), lt=L.state==='ok'?_repTs(L.value):0;
+  if(L.state==='blocked') return false;
+  const d=cupRdDecide({localOk:L.state==='ok',localTs:lt,cloudKnown:c.known,cloudExists:c.exists,cloudTs:c.ts});
+  if(lost&&!c.known) return false;   // 不知道雲端就不判：判錯會移除登記
+  if(d.act==='wait') return false;
+  const info={key:k,localTs:lt,cloudTs:c.ts||0,reason:d.reason};
+  if(d.act==='register'){
+    if(!_cupRdDirtyAdd(k,lt)) return false;   // 登記寫不進去：下次開頁再判，旗標不設
+    _cupRdToMem(k,L.value); _cupRdHold.delete(k); _pendingSyncKeys.add(k);
+    _cupRdResult.registered.push(info);
+    console.warn('[酷澎登記] 補登記 '+k+'：'+d.reason+'，酷澎頁按同步會列出來');
+  }else if(lost){
+    _cupRdDirtyDelIfTs(k,r.map[k]); _cupRdHold.delete(k);
+    console.error('[酷澎登記] '+k+' 最後一次存檔沒有存穩，本機也沒有比雲端新的版本，已移除待同步登記');
+    if(typeof showToast==='function') showToast('⚠ 酷澎 '+cupShopDisplay(k.split('|')[1])+' '+k.split('|')[2]+' 上次的上傳沒有存穩，請重新上傳','error',10000);
+  }else if(d.act==='report'){ _cupRdResult.reported.push(info); console.warn('[酷澎登記] 不登記 '+k+'：'+d.reason); }
+  else _cupRdResult.skipped.push(info);
+  _cupRdDecided.add(k);
+  return d.act==='register'||lost;
+}
+// 比對一輪（同一時間只跑一輪）。本機資料一律不刪。全部判完才設旗標；讀不到雲端的留到下次。唯讀帳號不比（推不了）。
+function _cupRdMigrateRun(){
+  if(_cupRdRunP) return _cupRdRunP;
+  const keys=_cupRdCandidates();
+  if(keys===null) return Promise.resolve(-1);
+  if(!keys.length){ try{ if(localStorage.getItem(_CUP_RD_MIGRATED_LS)!=='1') localStorage.setItem(_CUP_RD_MIGRATED_LS,'1'); }catch(e){} return Promise.resolve(0); }
+  if(window.App&&typeof App.isReadOnly==='function'&&App.isReadOnly()) return Promise.resolve(0);
+  _cupRdRunP=(async()=>{
+    const res=await Promise.all(keys.map(k=>_cupRdJudge(k).catch(e=>{ console.error('[酷澎登記] 比對失敗 '+k,e); return false; })));
+    const left=_cupRdCandidates();
+    _cupRdResult.wait=left||[];
+    if(left&&!left.length){ try{ localStorage.setItem(_CUP_RD_MIGRATED_LS,'1'); }catch(e){} }
+    console.info('[酷澎登記] 比對本機資料：補登記 '+_cupRdResult.registered.length+'、不用推 '+_cupRdResult.skipped.length+'、無法判斷 '+_cupRdResult.reported.length+'、還要等 '+_cupRdResult.wait.length);
+    if(res.some(Boolean)){ try{ _showSyncBtn(); _cupRedrawIfVisible(); cupOvRedrawIfActive(); }catch(e){} }
+    return _cupRdResult.wait.length;
+  })().finally(()=>{ _cupRdRunP=null; });
+  return _cupRdRunP;
+}
+// 開酷澎預覽前：等比對跑完，最多 ms。回還沒比對完的份數。
+async function _cupRdSettle(ms){
+  await Promise.race([_cupRdMigrateRun(), new Promise(r=>setTimeout(r,ms))]);
+  const c=_cupRdCandidates(); return c?c.length:0;
+}
+// 開頁一次（檔尾呼叫）：登記過的報表、退貨補進記憶體並撿回待推；備註只撿回待推（推送自己讀 _mem → localStorage）。
+function _cupRdBoot(){
+  _cupRdCollect();
+  for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(cupIsNoteKey(k)&&_cupNoteKeyDirty(k)) _pendingSyncKeys.add(k); }
+  window.addEventListener('coupangReportReady',()=>{ _cupRdMigrateRun(); });   // 開頁時讀不到雲端的，資料到了再比一次（判完就不再讀）
+}
+// Console 只讀（不以 __cloud 開頭，不影響本機防寫物件數）
+window.__cupDirtyState=function(){ const r=_cupRdDirtyRead(); let flag=null; try{ flag=localStorage.getItem(_CUP_RD_MIGRATED_LS); }catch(e){}
+  return {state:r.state,dirty:Object.assign({},r.map),hold:[..._cupRdHold],pending:[..._pendingSyncKeys].filter(k=>_cupRdIsKey(k)||cupIsNoteKey(k)),migrated:flag==='1',result:JSON.parse(JSON.stringify(_cupRdResult))}; };
 // 存檔＝localStorage + Store._mem + _markPending（讓全域同步 sweep/預覽/計數撈得到；雲端由 syncToCloud 分派 setReport/setSrc）。
 function cupSaveReport(shop, month, rows, orderNos){ const k=cupReportKey(shop,month);
   const clean=(rows||[]).map(r=>({code:r.code, name:r.name, qty:r.qty, rev:r.rev, grossRev:(r.grossRev!=null?r.grossRev:r.rev), sellerCoupon:(r.sellerCoupon!=null?r.sellerCoupon:0), fee:r.fee, dispId:r.dispId||'', stock:(r.stock!=null?r.stock:null)}));   // 2026-11-05：rev＝淨額(扣賣家券)、grossRev(定價)/sellerCoupon 新增（舊格式無 grossRev/sellerCoupon→重傳）；PR-4b：note 拆到 coupang_note；PR-3b：dispId+stock 持久化；cost/毛利/淨利 render 時 live 算
@@ -29278,7 +29517,7 @@ function cupSaveReport(shop, month, rows, orderNos){ const k=cupReportKey(shop,m
   try{ localStorage.setItem(k, JSON.stringify(payload)); }catch(e){} try{ Store._mem=Store._mem||{}; Store._mem[k]=payload; }catch(e){}
   try{ if(typeof Store!=='undefined'&&Store._profitMem) Store._profitMem[k]=payload; }catch(e){}   // 🔴 PR-3b bug 修：cupLoadReport 讀 _profitMem 優先；雲端舊 maji_YYYY-MM(無 stock/dispId)開頁灌進 _profitMem→只寫 _mem/localStorage 會被舊 _profitMem 蓋掉→總表庫存/站內編號顯示不出來（比照 momoSaveProducts 三鏡像一致）
   try{ window._momoJustSaved=Date.now(); }catch{}   // 剛存過守衛：5s 內雲端 echo 不覆蓋 _profitMem（雙保險，_markPending 已入 pending）
-  _markPending(k); }
+  _cupRdHold.delete(k); _cupRdDirtyAdd(k,payload.ts); _markPending(k); }
 // ══════ 酷澎分頁「☁ 同步雲端」鈕（比照 MOMO momo-sync-btn；PR：酷澎入口補齊）══════
 //   只推酷澎前綴的 pending（報表 ec_coupang| ＋ 退貨 ec_coupang_msf| ＋ 備註 ec_coupang_note|），
 //   2026-11-18 起加：優化紀錄 ec_momo_optlog|麻吉／露營館（cupIsOptlogKey）＋共用成本表 ec_momo_cost_by_origin（dirty 才算），
@@ -29339,7 +29578,9 @@ function cupSyncToCloud(shop){
 //   src＝MSF 自身月份（銷售確認日期的眾數月）→ 同一份 MSF 不論配哪個訂單檔上傳，都寫同一 doc（覆蓋、不累加、不雙重計算）。
 function cupSaveReturns(shop, src, msfRaw){ const k=cupMsfKey(shop,src);
   const payload={byOrder:(msfRaw&&msfRaw.byOrder)||{}, returnTotal:(msfRaw&&msfRaw.returnTotal)||0, byConfirmMonth:(msfRaw&&msfRaw.byConfirmMonth)||{}, ts:Date.now()};
-  try{ localStorage.setItem(k, JSON.stringify(payload)); }catch(e){} try{ Store._mem=Store._mem||{}; Store._mem[k]=payload; }catch(e){} _markPending(k); }
+  try{ localStorage.setItem(k, JSON.stringify(payload)); }catch(e){} try{ Store._mem=Store._mem||{}; Store._mem[k]=payload; }catch(e){}
+  try{ if(Store._profitMem) Store._profitMem[k]=payload; }catch(e){}   // #575：cupLoadReturns 先讀 _profitMem，不寫這裡重傳同月時畫面與推送都還是雲端舊版
+  _cupRdHold.delete(k); _cupRdDirtyAdd(k,payload.ts); _markPending(k); }
 // MSF 自身月份＝byOrder 各單「銷售確認日期」的眾數月（平手取較晚；解析不到→fallback 傳入的訂單月）。同檔案→同結果＝冪等鍵。
 function _cupMsfMonth(parsedMsf, fallback){
   const cnt={}; Object.values((parsedMsf&&parsedMsf.byOrder)||{}).forEach(o=>{ const m=(String(o.confirmDate||'').match(/(\d{4}-\d{2})/)||[])[1]; if(m) cnt[m]=(cnt[m]||0)+1; });
@@ -42510,6 +42751,8 @@ Object.assign(window,{ setPChomeShop, pchomeSetSub, pchomeRenderBatch, pchomeBat
   pchomeUpdateDailyProgress, pchomeOpenDpDetailFromEl, pchomeOpenDpDetail, pchomeCloseDpDetail });
 // 蝦皮報表登記：開頁補水。放檔尾，呼叫時所有模組層 const 都初始化完了（見 _reportDirtyBoot）。
 try{ _reportDirtyBoot(); }catch(e){ console.error('[報表登記] 開頁處理失敗',e); }
+// 酷澎報表／退貨／備註（#575）：開頁補水、撿回待推，並比對部署前留下的本機暫存。
+try{ _cupRdBoot(); }catch(e){ console.error('[酷澎登記] 開頁處理失敗',e); }
 // 優化紀錄（#436 第 ④ 塊）：profit.js 是動態載入，文件快照可能先到，這裡補套用一次。之後由 firebase.js 呼叫 __optlogApplyCloud。
 try{
   if(typeof window.__optlogShops==='function'){
