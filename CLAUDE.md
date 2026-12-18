@@ -653,9 +653,25 @@ ESM 有個致命陷阱必須牢記：
     窗口內的雲端現值看 `_profitMem`。沒有本機報表的裝置開頁就設旗標，不多載資料。按同步或開預覽且有東西在等窗口內的報表時，才呼叫 `__loadShopeeSubs`。
     登記內容損毀＝清空並拿掉旗標，重新比對一次。
   - **回滾**：`_REPORT_DIRTY_GATE` 改 false 再部署（要 bump 版號）＝sweep、MOMO 鈕計數、雲端守衛回到舊行為（localStorage 有就推），也不跑遷移。`lsSave` 與推送後清除照舊，登記繼續維持。
-  - **已知限制**：兩台同改同一期是後推者贏。`ec_split` 與多類 MOMO／酷澎 key 仍是 localStorage 有就推。`setShop` 的全域同步鈕只看有沒有資料就亮，不代表有待推（實際數字看 `__profitPendingCount()`）。
+  - **已知限制**：兩台同改同一期是後推者贏。`ec_split` 與多類 MOMO key 仍是 localStorage 有就推（酷澎報表、退貨自 #575 起也要登記，見下一點）。`setShop` 的全域同步鈕只看有沒有資料就亮，不代表有待推（實際數字看 `__profitPendingCount()`）。
     部署時要請大家關掉舊分頁重開：舊分頁存的報表不會登記。
   - 除錯（都是唯讀，不以 `__cloud` 開頭、不影響本機防寫物件數）：`__reportDirtyState()`、`window.__reportDirtyMigrateReport`。
+- 酷澎報表、退貨的持久 dirty 登記（#575，2026-12-18；跟上面蝦皮報表同一套想法，但登記、旗標、函式各自獨立）：
+  - **範圍**：`ec_coupang|{店}|{YYYY-MM}`、`ec_coupang_msf|{店}|{YYYY-MM}`（3 段；4 段舊格式不碰）。備註 `ec_coupang_note|` 另有自己的兩層 dirty，這裡只在開頁撿回待推。
+  - **同步只推登記過的**：localStorage 有 ≠ 待推。登記是 `ec_coupang_report_dirty`＝`{ key: 存檔當下的 ts }`，只有 `cupSaveReport`、`cupSaveReturns` 存檔時登記（一次性比對會補登記）。
+    🔴 新增會存酷澎報表或退貨的地方要走這兩支，不然不會被推。sweep 用 `_cupRdCollect` 收；登記寫不進去（空間滿）時靠 `_cupRdLocalFail`＋待推撐到這次開頁結束。
+  - **計算欄位不上雲**：`CUP_DERIVED_FIELDS`（cost、costStatus、gross、grossRate、tax、net、netRate、note）是重畫時直接寫在記憶體列上的，推送前用 `cupStripDerived` 拿掉（回拷貝），比對用 `cupRdComparable`。
+    🔴 `cupEnrichRows` 或總表重畫新增寫在列上的欄位時要加進這份清單，不然內容一樣也會被當成不同。
+  - **清除**：推成功，而且推出去的 ts 等於記憶體與登記的 ts 才清（`_cupRdPushedClean`）；推送途中又存過就留著。唯讀帳號一律不清。🔴 推送的 ts 必須是存檔當下的 ts，不可改成推送當下的時間。
+  - **讀取**：開頁 `_cupRdBoot` 把登記的版本放進 `_profitMem` 並撿回待推，所以重新整理後酷澎鈕會亮；`__momoShouldSkipCloudOverwrite` 擋雲端覆蓋，畫面留本機那份。
+    本機那份不能代表登記的版本時記在 `_cupRdHold`（不推、不擋雲端）：`bad`＝解不開，不刪不改，同步列「本機讀不到」，要重新上傳；`lost`＝沒有或比登記舊，比對雲端後處理（本機較新就重新登記，否則移除登記並跳提示）。
+  - **預覽**：只有酷澎鈕的預覽列酷澎報表、退貨、備註，MOMO 預覽與 MOMO 鈕的計數（`_momoSyncPendingCount`）都不含，**改一邊就要改另一邊**。內容（商品列＋訂單清單）不同而且雲端 ts 較新 ⇒ 標紅、預設不勾；手動勾了就是整份覆蓋。
+    蝦皮鈕全推時 `_momoFullPushDeleteGuard` 遇到同樣情況一律不推，提示「雲端比這台電腦的新」。登記過但內容跟雲端相同時，預覽顯示「無變更」、鈕仍會亮，勾選推一次才清。
+  - **一次性比對（部署前留下、沒登記的本機資料）**：旗標 `ec_coupang_report_dirty_migrated_v1`，全部判完才設；判斷表是純函式 `cupRdDecide`：雲端沒有或本機 ts 較新＝登記；雲端較新或相同＝不登記；本機解不開＝只報告；
+    讀不到雲端或只有快取回應＝下次再比（🔴 不能當成雲端沒有）。**本機資料一律不刪**。唯讀帳號不比。登記內容損毀＝清空並拿掉旗標，重新比對。開酷澎預覽前會等比對最多 8 秒（`_cupRdSettle`）。
+  - **回滾**：沒有開關，要還原 `2d37af4` 再部署；還原後 sweep 回到「本機有就推」，舊電腦按蝦皮鈕又會把舊退貨推上去。
+  - **已知限制**：兩台同改同一份是後推者贏。蝦皮鈕仍會順便推登記過的酷澎資料（#575 第 2 塊還沒做）。部署時要請大家重新整理：舊分頁存的不會登記，比對完成後也不會再撿到，要重新上傳。
+  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：`__cupDirtyState()`。純函式在 profit.js `CUP-DIRTY-PURE-BEGIN/END`，node 測試 `scripts/coupang-dirty.test.cjs`。
 - MOMO 商品主檔本機壓縮（docs/plan-momo-compress.md §8 第 1 塊＝讀取端相容 LZ1、§9 第 2 塊＝寫入壓縮＋就地壓縮；firebase.js 的 hook 是可選的第 3 塊，還沒做）：
   - 範圍只有 `ec_momo_products|<通路>` 與 `ec_momo_products_lastpushed|<通路>`；`ec_momo_cost_by_origin`（含 `_meta`）不壓（#175，firebase.js 直接 `JSON.parse` 它）。
   - 讀：一律走 `_momoLsRead(k, 'array'|'sigmap')` / `_momoLsReadNote`（回 `{state:'absent'|'ok'|'bad'}`；舊 JSON 不檢查形狀＝跟改版前逐字相同）。
