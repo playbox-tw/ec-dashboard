@@ -25845,13 +25845,152 @@ function _zip64Normalize(u8){
     };
   }catch(e){}
 })();
+// ═══ OFFCRYPTO-STD-PURE-BEGIN ═══
+// Office 加密檔（MS-OFFCRYPTO「Standard Encryption」：AES-128 ECB＋SHA-1，MOMO C1105 用的就是這種；副檔名仍是 .xls，內容是 CFB 容器裡的 EncryptionInfo＋EncryptedPackage）。
+// 純函式、不碰 DOM／localStorage；Agile（SHA-512、版本 4.4）等其他格式回 unsupported，不亂猜。
+function _ocSha1(msg){
+  const ml=msg.length, padLen=((ml+9+63)>>6)<<6, buf=new Uint8Array(padLen); buf.set(msg); buf[ml]=0x80;
+  const dv=new DataView(buf.buffer); dv.setUint32(padLen-8,Math.floor(ml/0x20000000)>>>0); dv.setUint32(padLen-4,((ml<<3)>>>0));
+  let h0=0x67452301,h1=0xEFCDAB89|0,h2=0x98BADCFE|0,h3=0x10325476,h4=0xC3D2E1F0|0; const w=new Int32Array(80);
+  for(let o=0;o<padLen;o+=64){
+    for(let i=0;i<16;i++) w[i]=dv.getInt32(o+i*4);
+    for(let i=16;i<80;i++){ const x=w[i-3]^w[i-8]^w[i-14]^w[i-16]; w[i]=(x<<1)|(x>>>31); }
+    let a=h0,b=h1,c=h2,d=h3,e=h4;
+    for(let i=0;i<80;i++){
+      let f,k;
+      if(i<20){ f=(b&c)|(~b&d); k=0x5A827999; } else if(i<40){ f=b^c^d; k=0x6ED9EBA1; } else if(i<60){ f=(b&c)|(b&d)|(c&d); k=0x8F1BBCDC|0; } else { f=b^c^d; k=0xCA62C1D6|0; }
+      const t=(((a<<5)|(a>>>27))+f+e+k+w[i])|0; e=d; d=c; c=(b<<30)|(b>>>2); b=a; a=t;
+    }
+    h0=(h0+a)|0; h1=(h1+b)|0; h2=(h2+c)|0; h3=(h3+d)|0; h4=(h4+e)|0;
+  }
+  const out=new Uint8Array(20), ov=new DataView(out.buffer); [h0,h1,h2,h3,h4].forEach((v,i)=>ov.setInt32(i*4,v)); return out;
+}
+let _ocAES=null;
+function _ocAesInit(){
+  if(_ocAES) return _ocAES;
+  const sbox=new Uint8Array(256), inv=new Uint8Array(256);
+  const rotl8=(x,s)=>((x<<s)|(x>>(8-s)))&0xFF;
+  let p=1,q=1;
+  do{ p=(p^(p<<1)^((p&0x80)?0x11B:0))&0xFF; q^=q<<1; q^=q<<2; q^=q<<4; q&=0xFF; if(q&0x80) q^=0x09; sbox[p]=(q^rotl8(q,1)^rotl8(q,2)^rotl8(q,3)^rotl8(q,4)^0x63)&0xFF; }while(p!==1);
+  sbox[0]=0x63; for(let i=0;i<256;i++) inv[sbox[i]]=i;
+  const xt=x=>((x<<1)^((x&0x80)?0x1B:0))&0xFF;
+  const mul=(x,n)=>{ let r=0,a=x; while(n){ if(n&1) r^=a; a=xt(a); n>>=1; } return r; };
+  const m9=new Uint8Array(256),m11=new Uint8Array(256),m13=new Uint8Array(256),m14=new Uint8Array(256);
+  for(let i=0;i<256;i++){ m9[i]=mul(i,9); m11[i]=mul(i,11); m13[i]=mul(i,13); m14[i]=mul(i,14); }
+  _ocAES={sbox,inv,m9,m11,m13,m14}; return _ocAES;
+}
+function _ocAes128KeyExpand(key){   // 16 bytes → 176 bytes
+  const T=_ocAesInit(), w=new Uint8Array(176); w.set(key); let rcon=1;
+  for(let i=16;i<176;i+=4){
+    let t0=w[i-4],t1=w[i-3],t2=w[i-2],t3=w[i-1];
+    if(i%16===0){ const a=t0; t0=T.sbox[t1]^rcon; t1=T.sbox[t2]; t2=T.sbox[t3]; t3=T.sbox[a]; rcon=((rcon<<1)^((rcon&0x80)?0x1B:0))&0xFF; }
+    w[i]=w[i-16]^t0; w[i+1]=w[i-15]^t1; w[i+2]=w[i-14]^t2; w[i+3]=w[i-13]^t3;
+  }
+  return w;
+}
+function _ocAesEcbDecrypt(key16, data){   // data 長度須為 16 的倍數；回新的 Uint8Array
+  const T=_ocAesInit(), rk=_ocAes128KeyExpand(key16), out=new Uint8Array(data.length), s=new Uint8Array(16), t=new Uint8Array(16);
+  for(let o=0;o<data.length;o+=16){
+    for(let i=0;i<16;i++) s[i]=data[o+i]^rk[160+i];
+    for(let r=9;r>=0;r--){
+      // InvShiftRows
+      t[0]=s[0];t[4]=s[4];t[8]=s[8];t[12]=s[12];
+      t[1]=s[13];t[5]=s[1];t[9]=s[5];t[13]=s[9];
+      t[2]=s[10];t[6]=s[14];t[10]=s[2];t[14]=s[6];
+      t[3]=s[7];t[7]=s[11];t[11]=s[15];t[15]=s[3];
+      for(let i=0;i<16;i++) s[i]=T.inv[t[i]]^rk[r*16+i];   // InvSubBytes＋AddRoundKey
+      if(r>0) for(let c=0;c<16;c+=4){   // InvMixColumns
+        const a0=s[c],a1=s[c+1],a2=s[c+2],a3=s[c+3];
+        s[c]=T.m14[a0]^T.m11[a1]^T.m13[a2]^T.m9[a3];
+        s[c+1]=T.m9[a0]^T.m14[a1]^T.m11[a2]^T.m13[a3];
+        s[c+2]=T.m13[a0]^T.m9[a1]^T.m14[a2]^T.m11[a3];
+        s[c+3]=T.m11[a0]^T.m13[a1]^T.m9[a2]^T.m14[a3];
+      }
+    }
+    out.set(s,o);
+  }
+  return out;
+}
+function _ocU16le(str){ const b=new Uint8Array(str.length*2); for(let i=0;i<str.length;i++){ const c=str.charCodeAt(i); b[i*2]=c&255; b[i*2+1]=c>>8; } return b; }
+function _ocCat(a,b){ const r=new Uint8Array(a.length+b.length); r.set(a); r.set(b,a.length); return r; }
+// 金鑰推導（MS-OFFCRYPTO 2.3.4.7）：SHA1(salt+密碼UTF-16LE) → 迭代 50000 次 → 最終雜湊 → 0x36／0x5C 展開取前 keyBytes
+function _ocStdKey(password, salt, keyBytes){
+  let h=_ocSha1(_ocCat(salt,_ocU16le(String(password))));
+  const it=new Uint8Array(4+20), iv=new DataView(it.buffer);
+  for(let i=0;i<50000;i++){ iv.setUint32(0,i,true); it.set(h,4); h=_ocSha1(it); }
+  const fin=_ocSha1(_ocCat(h,new Uint8Array(4)));
+  const b1=new Uint8Array(64).fill(0x36), b2=new Uint8Array(64).fill(0x5C);
+  for(let i=0;i<20;i++){ b1[i]^=fin[i]; b2[i]^=fin[i]; }
+  return _ocCat(_ocSha1(b1),_ocSha1(b2)).slice(0,keyBytes);
+}
+// 解析 EncryptionInfo（Standard）。回 {ok:true, salt, encVerifier, encVerifierHash, keyBytes} 或 {ok:false, why:'unsupported'}
+function _ocStdParseInfo(ei){
+  try{
+    const dv=new DataView(ei.buffer,ei.byteOffset,ei.byteLength);
+    const vMaj=dv.getUint16(0,true), vMin=dv.getUint16(2,true);
+    if(vMin!==2 || vMaj<2 || vMaj>4) return {ok:false, why:'unsupported'};
+    const hs=dv.getUint32(8,true), ho=12;
+    const alg=dv.getUint32(ho+8,true), hashAlg=dv.getUint32(ho+12,true), keyBits=dv.getUint32(ho+16,true);
+    if(alg!==0x660E || hashAlg!==0x8004 || keyBits!==128) return {ok:false, why:'unsupported'};   // 只支援 AES-128＋SHA-1
+    const vo=ho+hs, saltSize=dv.getUint32(vo,true); if(saltSize!==16) return {ok:false, why:'unsupported'};
+    return {ok:true, keyBytes:16, salt:ei.slice(vo+4,vo+20), encVerifier:ei.slice(vo+20,vo+36), encVerifierHash:ei.slice(vo+40,vo+72)};
+  }catch(e){ return {ok:false, why:'unsupported'}; }
+}
+// 回 {ok:true, data:Uint8Array(解密後的 xlsx zip)} | {ok:false, why:'bad-password'|'unsupported'}
+function officeStdDecrypt(ei, pkg, password){
+  const info=_ocStdParseInfo(ei); if(!info.ok) return info;
+  const key=_ocStdKey(password, info.salt, info.keyBytes);
+  const ver=_ocAesEcbDecrypt(key, info.encVerifier), verHash=_ocAesEcbDecrypt(key, info.encVerifierHash).slice(0,20), chk=_ocSha1(ver);
+  for(let i=0;i<20;i++) if(verHash[i]!==chk[i]) return {ok:false, why:'bad-password'};
+  const size=new DataView(pkg.buffer,pkg.byteOffset,pkg.byteLength).getUint32(0,true);
+  const body=pkg.slice(8, 8+Math.floor((pkg.length-8)/16)*16);
+  const plain=_ocAesEcbDecrypt(key, body).slice(0,size);
+  if(!(plain[0]===0x50 && plain[1]===0x4B)) return {ok:false, why:'bad-password'};   // 解出來不是 zip＝不對
+  return {ok:true, data:plain};
+}
+// ═══ OFFCRYPTO-STD-PURE-END ═══
+const _OC_PW_KEY='momo_xlsx_pw';   // 只存這台電腦的 localStorage（不是 ec_ 開頭、不進 Store、不上雲）
+let _ocPromptChain=Promise.resolve();
+function _ocAskPassword(msg){   // 一次只跳一個視窗（同時讀多個檔案時排隊）
+  _ocPromptChain=_ocPromptChain.then(()=>new Promise(resolve=>{
+    const ov=document.createElement('div'); ov.style.cssText='position:fixed;inset:0;z-index:6000;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center';
+    ov.innerHTML='<div style="background:#fff;border-radius:12px;padding:20px 22px;width:min(360px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.25)"><div style="font-weight:800;font-size:15px;margin-bottom:6px">檔案有加密</div><div style="font-size:12px;color:#6b7280;line-height:1.6;margin-bottom:10px" id="oc-msg"></div><input id="oc-pw" type="password" autocomplete="off" placeholder="檔案密碼" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:14px"><label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#374151;margin-top:8px"><input id="oc-remember" type="checkbox" checked> 記住密碼（只存在這台電腦的瀏覽器）</label><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button id="oc-cancel" style="padding:6px 14px;border-radius:8px;border:1px solid #d1d5db;background:#fff;cursor:pointer">取消</button><button id="oc-ok" style="padding:6px 14px;border-radius:8px;border:none;background:#10b981;color:#fff;font-weight:700;cursor:pointer">解密</button></div></div>';
+    document.body.appendChild(ov); ov.querySelector('#oc-msg').textContent=msg||'請輸入密碼，會自動解密後讀取。';
+    const inp=ov.querySelector('#oc-pw'); inp.focus();
+    const done=v=>{ const rem=ov.querySelector('#oc-remember').checked; ov.remove(); resolve(v==null?null:{pw:v,remember:rem}); };
+    ov.querySelector('#oc-ok').onclick=()=>done(inp.value); ov.querySelector('#oc-cancel').onclick=()=>done(null);
+    inp.onkeydown=e=>{ if(e.key==='Enter') done(inp.value); else if(e.key==='Escape') done(null); };
+  }));
+  return _ocPromptChain;
+}
+// 讀檔前呼叫：不是加密檔 → 原樣回傳；是 Standard 加密 → 用已記住的密碼，不對或沒有才跳視窗問；解不開 throw 白話錯誤
+async function officeMaybeDecrypt(ab){
+  const u8=new Uint8Array(ab);
+  if(!(u8.length>8 && u8[0]===0xD0 && u8[1]===0xCF && u8[2]===0x11 && u8[3]===0xE0)) return ab;
+  let ei=null, pkg=null;
+  try{ const cfb=XLSX.CFB.read(u8,{type:'array'}); const a=XLSX.CFB.find(cfb,'EncryptionInfo'), b=XLSX.CFB.find(cfb,'EncryptedPackage'); if(a&&b){ ei=new Uint8Array(a.content); pkg=new Uint8Array(b.content); } }catch(e){}
+  if(!ei) return ab;   // 一般舊版 .xls，照舊
+  let saved=''; try{ saved=localStorage.getItem(_OC_PW_KEY)||''; }catch(e){}
+  let r=saved?officeStdDecrypt(ei,pkg,saved):{ok:false,why:'bad-password'};
+  let tries=0, msg='';
+  while(!r.ok){
+    if(r.why==='unsupported') throw new Error('這份檔案的加密格式目前不支援自動解密，請先用 Excel 開啟、另存成沒有密碼的檔案再上傳。');
+    const a=await _ocAskPassword(msg||(saved?'已記住的密碼打不開這份檔案，請重新輸入。':'')); 
+    if(!a) throw new Error('檔案有加密，沒有輸入密碼，已取消讀取。');
+    r=officeStdDecrypt(ei,pkg,a.pw);
+    if(r.ok){ try{ if(a.remember) localStorage.setItem(_OC_PW_KEY,a.pw); }catch(e){} }
+    else if(++tries>=5) throw new Error('密碼錯誤太多次，已取消。');
+    else msg='密碼不對，請再試一次。';
+  }
+  return r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset+r.data.byteLength);
+}
 // 開 workbook 一次，可依「分頁名」精準取；找不到分頁回 null（不靜默 fallback 到第一頁，避免讀錯分頁）
 function momoReadWorkbook(file){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
-    reader.onload=e=>{
+    reader.onload=async e=>{
       try{
-        const wb=XLSX.read(e.target.result,{type:'array'});
+        const wb=XLSX.read(await officeMaybeDecrypt(e.target.result),{type:'array'});   // 加密檔先解密（一般檔原樣）
         resolve({
           names:wb.SheetNames.slice(),
           sheet:(name)=>(name&&wb.SheetNames.includes(name))?XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}):null,
