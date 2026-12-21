@@ -2697,6 +2697,89 @@ function _realPendingCount(){
   _pendingSyncKeys.forEach(k=>{ const o=_pendingKeyOwner(k); if(o==='shopee') n++; else if(o==='unknown'){ _pendingWarnUnknown(k); n++; } });
   return n;
 }
+// ══════ #575 第 2A 塊：蝦皮鈕只推蝦皮（2026-12-21）══════
+//  蝦皮頁的「☁ 同步雲端」不傳 allowKeys。以前會把 sweep 撿到的 MOMO／酷澎／PChome 一起推，使用者看不到預覽。
+//  現在：掃描剛撿進來的其他通路 key 立刻放回去、這次開頁存過的留在待推，兩種都不推，收尾提示還有幾筆、要到哪一頁按。
+//  🔴 unknown（分析／成長／測試規則，或新增後忘了歸類的）照推：用「排除其他三個通路」判斷，不可以改成「只留 shopee」，會無聲漏推。
+/* SHOPEE-ONLY-PURE-BEGIN（node 測試 scripts/shopee-only-sync.test.cjs 擷取，只能放純函式與常數） */
+const SYNC_OTHER_OWNERS=['momo','coupang','pchome'];
+function syncOwnerIsOther(owner){ return SYNC_OTHER_OWNERS.indexOf(owner)>=0; }
+// 掃描前後比：這次掃描才撿進來、又屬於其他通路的 key。使用者自己剛存的（掃描前就在）不在裡面。
+function syncSweptOthers(before,after,ownerOf){ return [...after].filter(k=>!before.has(k)&&syncOwnerIsOther(ownerOf(k))); }
+// 還沒有持久登記的 7 類 MOMO 上傳（本機有就算待推，分不出推過沒）：不數筆數，另外寫一句。2B 做好登記後拿掉。
+const MOMO_UPLOAD_NO_REG=['ec_momo_f1102|','ec_momo_s1103|','ec_momo_e001|','ec_momo_rent|','ec_momo_c1105_ship|','ec_momo_moplus_orders|','ec_momo_moplus_unreg|'];
+function momoIsUnregUploadKey(k){ return MOMO_UPLOAD_NO_REG.some(p=>String(k).startsWith(p)); }
+// MOMO 頁的同步鈕亮暗與同步預覽共用這一支，兩邊才不會「鈕亮、點開是空的」。
+//   ec_split（拆分試算）、unknown（規則設定）留在這裡：蝦皮鈕被刪除守衛擋下時，這裡是唯一能手動推的地方。
+//   蝦皮報表、廣告／商品調整、編輯值都有持久登記，蝦皮鈕一定推得到，不列。酷澎優化紀錄由酷澎鈕推。
+function momoPageSyncs(k,ownerOf,isCupOptlog){
+  const o=ownerOf(k);
+  if(o==='momo') return !isCupOptlog(k);
+  return o==='unknown' || String(k).startsWith('ec_split|');
+}
+// keys＝待推的 key；d＝{ownerOf, needsPush(k), cupName(店), pchomeN, cupBad}。回 {list:[{page,n}], up, cupBad}
+//   酷澎商品以外的共用成本表算在 MOMO；shopee、unknown、marker 不算（蝦皮鈕自己會處理或講清楚）。
+function otherPendingSummary(keys,d){
+  let momo=0, up=false; const cup=new Map();
+  for(const k of keys){
+    const o=d.ownerOf(k);
+    if(o==='momo'){
+      if(momoIsUnregUploadKey(k)){ up=true; continue; }
+      if(!d.needsPush(k)) continue;
+      if(d.isCupOptlog(k)){ const s=k.split('|')[1]; cup.set(s,(cup.get(s)||0)+1); }
+      else momo++;
+    }else if(o==='coupang'){ const s=k.split('|')[1]; cup.set(s,(cup.get(s)||0)+1); }
+  }
+  const list=[];
+  if(momo) list.push({page:'MOMO',n:momo});
+  cup.forEach((n,s)=>list.push({page:'酷澎'+d.cupName(s),n}));
+  if(d.pchomeN) list.push({page:'PChome',n:d.pchomeN});
+  return {list, up, cupBad:d.cupBad||0};
+}
+// modal=true：接在彈窗後面的寫法。沒有東西要講就回空字串。upShown＝那一句這次開頁已經講過。
+function otherPendingText(info,modal,upShown){
+  if(!info) return '';
+  const L=info.list, out=[], sp=p=>/^酷澎/.test(p)?p:' '+p+' ';   // 英文平台名前後留空格，中文不留
+  if(L.length){
+    const where=L.length===1?('請到'+sp(L[0].page)+'頁按'):'請到各自的頁面按';
+    out.push(modal ? ('另外'+L.map((x,i)=>(i?sp(x.page).trimStart():sp(x.page))+'還有 '+x.n+' 筆').join('、')+'沒同步，'+where+'「☁ 同步雲端」。')
+                   : ('還沒同步：'+L.map(x=>x.page+' '+x.n+' 筆').join('、')+'，'+where+'「☁ 同步雲端」。'));
+  }
+  if(info.cupBad) out.push('有 '+info.cupBad+' 份酷澎資料改過還沒推，但本機那份讀不到，請到酷澎頁重新上傳。');
+  if(info.up&&!upShown) out.push('如果剛剛有上傳 MOMO 檔案，請到 MOMO 頁按「☁ 同步雲端」；沒有就不用處理。');
+  return out.join('');
+}
+// MOMO 預覽：內容不同而且雲端那份比較新 ⇒ 標紅、預設不勾（推送是整包覆蓋，本機舊檔會蓋掉同事剛傳的）。
+//   只收有可靠時間的四類；S1103、倉租、C1105 沒有時間欄或意義不同，等 2B。
+//   格式：F1102 exportedAt「2026/12/14 11:13」（檔名取的）、E001 uploadedAt「2026-12-09 14:50」、moplus_orders／unreg uploadedAt 是毫秒。
+//   一律換成數字再比，不直接比字串（分隔號不同、有沒有補零都不影響）。看不懂回 0。
+const MOMO_NEWER_FIELD=[['ec_momo_f1102|','exportedAt'],['ec_momo_e001|','uploadedAt'],['ec_momo_moplus_orders|','uploadedAt'],['ec_momo_moplus_unreg|','uploadedAt']];
+function momoTimeNum(v){
+  if(typeof v==='number') return Number.isFinite(v)&&v>=Date.UTC(2000,0,1)?v:0;
+  const m=typeof v==='string'&&v.trim().match(/^(\d{4})([\/-])(\d{1,2})\2(\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
+  if(!m) return 0;
+  const y=+m[1], mo=+m[3], d=+m[4], h=+m[5], mi=+m[6], s=+(m[7]||0), t=Date.UTC(y,mo-1,d,h,mi,s), x=new Date(t);
+  return (y>=2000&&x.getUTCMonth()===mo-1&&x.getUTCDate()===d&&h<24&&mi<60&&s<60)?t:0;   // 13 月、2/30 這種不算
+}
+// 兩邊型別不同（一邊字串、一邊毫秒）不比：字串是台灣時間、毫秒是絕對時間，基準不同
+function momoCloudNewer(key,localV,cloudV){
+  const f=MOMO_NEWER_FIELD.find(x=>String(key).startsWith(x[0])); if(!f||!localV||!cloudV) return false;
+  const a=localV[f[1]], b=cloudV[f[1]]; if(typeof a!==typeof b) return false;
+  const l=momoTimeNum(a), c=momoTimeNum(b);
+  return l>0&&c>0&&c>l;
+}
+/* SHOPEE-ONLY-PURE-END */
+let _momoUpHintShown=false;   // 7 類那一句一次開頁只講一次
+function _otherPendingInfo(){
+  const needsPush=k=>{
+    if(k==='ec_momo_cost_by_origin') return _cupCostNeedsPush();
+    if(k.startsWith('ec_momo_optlog|')) return _cupOptlogNeedsPush(k.split('|')[1]);   // 跟雲端不同才算（判斷不分店）
+    if(k.startsWith('ec_momo_products|')){ try{ return (momoProductsDirtySkus(k.split('|')[1]).count||0)>0; }catch(e){ return true; } }   // 整份標記可能殘留，看 SKU 級
+    return true;
+  };
+  let cupBad=0; _cupRdHold.forEach(why=>{ if(why==='bad') cupBad++; });
+  return otherPendingSummary([..._pendingSyncKeys],{ownerOf:_pendingKeyOwner,isCupOptlog:cupIsOptlogKey,needsPush,cupName:cupShopDisplay,pchomeN:pchomePendingKeys().length,cupBad});
+}
 // 「有沒有任何通路還有沒同步的東西」：給離開淨利表的未同步警告與側欄圓點用（各通路合計；不是任何一顆鈕的數字）。
 //   PChome 的待推靠持久 dirty 註冊表（pchomePendingKeys）撐跨重整，這裡併進來；其餘通路讀 _pendingSyncKeys。
 function _allPendingCount(){
@@ -3120,7 +3203,14 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
   // 第 4 塊：defer 的提示文字依「封存訂閱是否出錯」分兩種（出錯 → ready 永遠不會來，再說「載入中」是說謊）。只換文字，defer 的處置不變。
   const _deferTxt=()=>_notesArchiveHasErrors()?'封存資料載入失敗，請重新整理頁面；若持續發生請聯絡管理員':'部分資料載入中，稍後再同步一次';
   const reportMigrateWaiting=[];   // 還在等雲端資料比對的本機報表：這次不推、本機不動。不算失敗，但一定要講
-  const _report=(mode,extra)=>{ window.__lastSyncReport=Object.assign({ts:Date.now(),mode,ok:[],failed:[],skippedProblem:[],skippedByDesign:[],skippedNotDirty:[],archivedDropped,archivedDeferred,archiveErrors:_archiveErrs()},_REPORT_DIRTY_GATE?{reportMigrateWaiting}:{},extra||{}); };
+  // #575 第 2A 塊：沒傳 allowKeys＝蝦皮鈕 ⇒ 只推蝦皮（與歸屬不明的），其他通路留在待推、收尾提示。有傳 allowKeys 的（各預覽、MO+ 自動推）完全照舊。
+  const shopeeOnly=!(allowKeys instanceof Set);
+  let otherPending=null;
+  const _upShown0=_momoUpHintShown;   // 同一次同步可能連講兩處（彈窗＋toast 後蓋前），要用同一個值
+  const _otherNote=modal=>{ const t=otherPendingText(otherPending,modal,_upShown0); if(t&&otherPending.up) _momoUpHintShown=true; return t; };
+  const _otherModal=()=>{ const t=_otherNote(true); return t?'\n\n'+t:''; };
+  const _dfOther=k=>shopeeOnly&&syncOwnerIsOther(_pendingKeyOwner(k));   // 登記失敗的是其他通路：蝦皮鈕幫不上，指到該頁
+  const _report=(mode,extra)=>{ window.__lastSyncReport=Object.assign({ts:Date.now(),mode,ok:[],failed:[],skippedProblem:[],skippedByDesign:[],skippedNotDirty:[],archivedDropped,archivedDeferred,archiveErrors:_archiveErrs()},_REPORT_DIRTY_GATE?{reportMigrateWaiting}:{},shopeeOnly?{otherPending}:{},extra||{}); };
   if(!window.__cloudProfit||!window.__cloudProfitCol){
     if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'雲端未連線',message:'淨利表的雲端尚未就緒，請重新整理。',kind:'warn'});
     else if(typeof showToast==='function') showToast('雲端未連線','error');
@@ -3129,7 +3219,13 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
   }
   try{
     // 把本機待推的 key 撿回 pending（蝦皮報表只撿登記過的），確保重整後遺失的也會被推
+    const _preSweep=shopeeOnly?new Set(_pendingSyncKeys):null;
     _sweepAllLocalReportsIntoPending();
+    if(shopeeOnly){
+      try{ otherPending=_otherPendingInfo(); }catch(e){ console.error('[syncToCloud] 其他通路待推筆數計算失敗',e); }
+      // 剛撿進來的其他通路 key 立刻放回去（這幾行之間沒有 await）：留著的話雲端快照整個開頁期間會被擋住，離頁警告也會一直跳。各自的持久登記沒動，到該頁會再撿回來
+      syncSweptOthers(_preSweep,_pendingSyncKeys,_pendingKeyOwner).forEach(k=>_pendingSyncKeys.delete(k));
+    }
     if(_REPORT_DIRTY_GATE) reportMigrateWaiting.push(..._reportMigrateWaitingKeys());
     const s=state[shop];
     const isPlainObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -3140,7 +3236,6 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     const skippedByDesign=[];       // filemeta：故意不上雲，安靜
     const skippedProblem=[];        // 讀不到 / 損毀 / 非物件：一定要浮上來
     if(_REPORT_DIRTY_GATE) _reportDirtyHold.forEach((why,k)=>{ if(why==='bad') skippedProblem.push({key:k,label:'本機讀不到',reason:'這份報表改過還沒推，但本機那份解不開，這次不推；請到淨利表重新產生'}); });
-    if(!(allowKeys instanceof Set)) _cupRdHold.forEach((why,k)=>{ if(why==='bad') skippedProblem.push({key:k,label:'本機讀不到',reason:'這份酷澎資料改過還沒推，但本機那份解不開，這次不推；請到酷澎頁重新上傳'}); });
     const _optlogMerges=[];         // optlog read-merge-write 併回雲端的筆數（{shop,n}）→ 「已合併雲端 N 筆」不靜默
     const _notesMerges=[];          // ec_notes（商品調整+廣告調整）dirty-scoped merge 保留下來的雲端獨有品號數（{key,n}）→ 「保留雲端 N 個品號」不靜默
     // ⚠ ec_edits 刻意用【獨立的桶】而不是併進 _notesMerges：兩者的 toast 文案不同
@@ -3171,7 +3266,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     //       ② _momoCollectPending              ①的同步預覽端鏡像
     //     ── 商品調整組（key＝ec_notes|{通路}_growth，判準 `ec_notes|` 前綴 + `/_growth$/`）──
     //       ③ _sweepAllLocalReportsIntoPending 跨重整把 dirty 的 _growth 撿回 _pendingSyncKeys
-    //       ④ _momoSyncPendingCount            ③的 MOMO 同步鈕亮暗鏡像（內聯 notesDirtyHas，判準與③相同）
+    //       ④ （2026-12-21 #575 起取消）_momoSyncPendingCount 不再算蝦皮的 _growth，由蝦皮鈕推
     //       ⚠ ③④【刻意仍只吃 _growth】：廣告調整不進 sweep，理由見③那段註解（撿了會繞過①的當期閘門，
     //         把封存分片內容整批寫回 app/profit）。這與下面「兩組都走 merge」不衝突 ——
     //         「走不走 merge」與「進不進 sweep」是兩件事，不要因為前者統一了就把後者也統一。
@@ -3240,6 +3335,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     //   其他            = 設定/標籤等，用 setField 推
     _pendingSyncKeys.forEach(pk=>{
       if(taskKeys.has(pk)) return;                          // 上面已經排進去了，不要推第二次
+      if(shopeeOnly&&syncOwnerIsOther(_pendingKeyOwner(pk))) return;   // #575：蝦皮鈕不推其他通路，留在待推（不建 task ⇒ 刪除守衛、主檔預檢與確認視窗、試跑讀雲端也都不會為它們跑）
       if(pk.startsWith('__shop__|')) return;
       if(pk.startsWith('ec|filemeta|')){ skippedByDesign.push(pk); return; }
       if(pk.startsWith('ec|')){
@@ -3481,17 +3577,19 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     //   problems / modal / __lastSyncReport 全部吃這份快照，而清除（_dirtyFailClear，鍵在 ok 上）
     //   影響不到本次 →「至少報一次、成功推送該 key 後才清」由此保證，與程式行序無關。
     const dirtyFailSnap=_dirtyFailList();
+    // 被刪除守衛擋下的只會是蝦皮鈕推的拆分試算、規則設定；蝦皮沒有預覽，只有 MOMO 頁的同步預覽列得出來
+    const _wdWhere='請到 MOMO 頁按「☁ 同步雲端」，在清單裡勾選'+(skippedWillDelete.length>1?'這幾項。':'這一項。');
     if(tasks.length===0){
       // 沒有要送的 task —— 但有 skippedProblem / skippedWillDelete 一定要講，不能只說「沒有需要同步」（那正是舊 bug／靜默跳過）
       if(skippedWillDelete.length>0){   // 🛡 全部被刪除防護擋下 → 明確告知去預覽確認，絕不靜默
         const detail=skippedWillDelete.map(x=>x.key+'：'+(x.cloudNewer?'雲端比這台電腦的新':'會刪雲端 '+x.willDelete+' 筆')).join('\n');
-        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有項目未推送（保護雲端資料）',message:skippedWillDelete.length+' 項因為「'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪掉雲端資料':'會刪掉雲端資料')+'（可能是同事的更新）」而未推送。\n請到該賣場的「同步預覽」逐項確認後再推。',detail,kind:'warn'});
-        else if(typeof showToast==='function') showToast(skippedWillDelete.length+' 項會刪雲端資料、未推送，請到同步預覽確認','error');
+        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有項目未推送（保護雲端資料）',message:skippedWillDelete.length+' 項因為「'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪掉雲端資料':'會刪掉雲端資料')+'（可能是同事的更新）」而未推送。\n'+_wdWhere+_otherModal(),detail,kind:'warn'});
+        else if(typeof showToast==='function') showToast(skippedWillDelete.length+' 項會刪雲端資料、未推送。'+_wdWhere,'error');
         _report('nothing',{skippedProblem,skippedByDesign,skippedNotDirty,skippedWillDelete,dirtyWriteFailures:dirtyFailSnap});
       }else if(skippedProblem.length>0){
         // 帶 label 的（MOMO 刪除防線「已停止／已取消」、商品主檔「本機讀不到」）不是「報表損毀」→ 改用通用文案；沒有 label 時文案完全照舊
-        if(skippedProblem.some(x=>x.label)){ if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'同步未完成',message:'有 '+skippedProblem.length+' 項沒有推上去，原因逐項列在下方。',detail:skippedProblem.map(x=>'［'+(x.label||'讀不到')+'］'+x.key+'：'+x.reason).join('\n'),kind:'error'}); }
-        else if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'淨利表同步未完成',message:'有 '+skippedProblem.length+' 筆資料在本機讀不到、沒推上去（可能損毀）。\n請到淨利表重新產生這些報表。',detail:skippedProblem.map(x=>x.key+'：'+x.reason).join('\n'),kind:'error'});
+        if(skippedProblem.some(x=>x.label)){ if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'同步未完成',message:'有 '+skippedProblem.length+' 項沒有推上去，原因逐項列在下方。'+_otherModal(),detail:skippedProblem.map(x=>'［'+(x.label||'讀不到')+'］'+x.key+'：'+x.reason).join('\n'),kind:'error'}); }
+        else if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'淨利表同步未完成',message:'有 '+skippedProblem.length+' 筆資料在本機讀不到、沒推上去（可能損毀）。\n請到淨利表重新產生這些報表。'+_otherModal(),detail:skippedProblem.map(x=>x.key+'：'+x.reason).join('\n'),kind:'error'});
         else if(typeof showToast==='function') showToast('有 '+skippedProblem.length+' 筆資料讀不到','error');
         _report('nothing',{skippedProblem,skippedByDesign,skippedNotDirty,dirtyWriteFailures:dirtyFailSnap});
       }else if(dirtyFailSnap.length>0){
@@ -3501,15 +3599,16 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
         //   行為與過去完全相同（封存月份的安靜不受波及）。
         //   ⚠ 這裡【不清記錄】：什麼都沒推成功，沒有清的依據（清除只鍵在 ok 上，見收尾）。
         const _dfKeys=[...new Set(dirtyFailSnap.map(x=>x.key))];
-        const _dfDetail=_dfKeys.map(k=>'［登記失敗］'+k+'（尚未重新推送，警告會持續出現）').join('\n');
-        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有調整沒有登記進待同步清單',message:_dfKeys.length+' 把資料先前的「待同步登記」寫入失敗（多半是這台電腦的儲存空間滿了），這次同步【沒有】把它們推上雲 —— 雖然看起來像「沒有需要同步的資料」。\n請先清出空間、重打受影響的那幾筆再按同步；在此之前每次同步都會出現本提醒。\n（有登記失敗記錄時，本次不自動更新工作日誌摘要。）',detail:_dfDetail,kind:'error'});
+        const _dfDetail=_dfKeys.map(k=>'［登記失敗］'+k+(_dfOther(k)?'（請到該頁重新上傳並同步，警告會持續出現）':'（尚未重新推送，警告會持續出現）')).join('\n');
+        if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'有調整沒有登記進待同步清單',message:_dfKeys.length+' 把資料先前的「待同步登記」寫入失敗（多半是這台電腦的儲存空間滿了），這次同步【沒有】把它們推上雲 —— 雖然看起來像「沒有需要同步的資料」。\n請先清出空間、重打受影響的那幾筆再按同步；在此之前每次同步都會出現本提醒。\n（有登記失敗記錄時，本次不自動更新工作日誌摘要。）'+(_dfKeys.some(_dfOther)?'\n酷澎、MOMO、PChome 的資料請到該頁重新上傳並同步。':'')+_otherModal(),detail:_dfDetail,kind:'error'});
         else if(typeof showToast==='function') showToast('有 '+_dfKeys.length+' 把資料的待同步登記失敗過，這次沒有推上雲','error');
         _report('nothing',{skippedByDesign,skippedNotDirty,dirtyWriteFailures:dirtyFailSnap});
       }else if(archivedDropped.length>0||archivedDeferred.length>0){
         // 第 3 塊：這次沒有任何 task，但有封存期別的殘留待推被丟棄／延後 → 不能說「沒有需要同步的資料」。
         //   drop 用 error 樣式（有東西沒上傳、要讓人看見）；只有 defer 時用 info（稍後再按一次即可）。文案第 4 塊再調。
-        if(archivedDropped.length>0){ if(typeof showToast==='function') showToast(archivedDropped.length+' 筆封存期別的修改未上傳（已從待推清單移除；內容記在 Console 與 __lastSyncReport）'+(archivedDeferred.length?'；另有 '+archivedDeferred.length+' 筆資料載入中，稍後再同步一次':''),'error',6000); }
-        else { if(typeof showToast==='function') showToast(_deferTxt()+'（'+archivedDeferred.length+' 筆廣告調整尚未推送）',_notesArchiveHasErrors()?'error':'info',_notesArchiveHasErrors()?6000:4000); }
+        const _on=_otherNote(false), _ot=_on?'。'+_on:'';
+        if(archivedDropped.length>0){ if(typeof showToast==='function') showToast(archivedDropped.length+' 筆封存期別的修改未上傳（已從待推清單移除；內容記在 Console 與 __lastSyncReport）'+(archivedDeferred.length?'；另有 '+archivedDeferred.length+' 筆資料載入中，稍後再同步一次':'')+_ot,'error',6000); }
+        else { if(typeof showToast==='function') showToast(_deferTxt()+'（'+archivedDeferred.length+' 筆廣告調整尚未推送）'+_ot,_notesArchiveHasErrors()?'error':'info',(_on||_notesArchiveHasErrors())?6000:4000); }
         _report('nothing',{skippedByDesign,skippedNotDirty,dirtyWriteFailures:dirtyFailSnap});
       }else if(reportMigrateWaiting.length>0){
         // 不能說「沒有需要同步的資料」：本機還有沒比對完的報表。提示在下面統一出。
@@ -3519,10 +3618,11 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
         //   但 _report 一定要帶上它 —— 「切到已封存月份、沒有別的待同步、按同步」正是本閘門最典型的
         //   情境，而它 100% 走這條出口（tasks.length===0）。不帶就會被 _report 的預設 [] 蓋掉，
         //   跳過紀錄剛好在最需要它的那一次消失。
-        if(typeof showToast==='function') showToast('沒有需要同步的資料','info');
+        const _on=_otherNote(false);
+        if(typeof showToast==='function'){ if(_on) showToast('蝦皮沒有需要同步的資料。'+_on,'info',6000); else showToast('沒有需要同步的資料','info'); }
         _report('nothing',{skippedByDesign,skippedNotDirty,dirtyWriteFailures:dirtyFailSnap});
       }
-      if(reportMigrateWaiting.length>0&&typeof showToast==='function') showToast(_reportMigrateWaitTxt(reportMigrateWaiting.length),'info',6000);
+      if(reportMigrateWaiting.length>0&&typeof showToast==='function'){ const _on=_otherNote(false); showToast(_reportMigrateWaitTxt(reportMigrateWaiting.length)+(_on?'。'+_on:''),'info',6000); }
       if(btn){btn.disabled=false; _showSyncBtn();} return;
     }
     // 逐一 await：一次只送一筆，佇列深度恆為 1 → 不會撞 resource-exhausted；一筆炸不拖垮其他
@@ -3594,7 +3694,8 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     //   🔴 判準用【SKU 級 dirty count】（__momoProductsDirtySkus），不是整份舊標記（_MOMO_PDIRTY_LS）：
     //     整份標記可能殘留 true，但 SKU 級 diff 已空（changed/added/removed 全 []、count:0＝本機==last-pushed＝乾淨）
     //     → 只用整份標記會誤報「尚未上雲」。改成：整份標記當候選賣場、SKU 級 count>0 才真的算沒推。
-    const _prodDirtyShops=(()=>{ try{ return [...new Set(_momoReadJson(_MOMO_PDIRTY_LS,[]).filter(k=>String(k).startsWith('ec_momo_products|')).map(k=>String(k).split('|')[1]))]
+    //     #575：蝦皮鈕不推主檔，不套這道警告（沒上雲的主檔已算進收尾提示的 MOMO 筆數）。
+    const _prodDirtyShops=shopeeOnly?[]:(()=>{ try{ return [...new Set(_momoReadJson(_MOMO_PDIRTY_LS,[]).filter(k=>String(k).startsWith('ec_momo_products|')).map(k=>String(k).split('|')[1]))]
       .filter(sh=>{ try{ return (momoProductsDirtySkus(sh).count||0)>0; }catch{ return false; } })
       .map(sh=>momoShopDisplay(sh)); }catch{ return []; } })();
     const _prodWarn = _prodDirtyShops.length ? ('商品主檔（期別／銷售）尚未上雲：'+_prodDirtyShops.join('、')+' → 請重按「☁ 同步雲端」。若持續：Console 打 window.__momoProductsDirtySkus(賣場) 查、或確認 window.__MOMO_MERGE_ENFORCE===true。') : '';
@@ -3602,7 +3703,8 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       if(btn){btn.textContent='✓ 已同步 '+ok.length+' 筆';btn.style.background='#10b981';btn.style.color='#fff';btn.style.borderColor='#10b981';_syncBtnRepaintTimer=setTimeout(()=>{ _showSyncBtn(); },2000);}
       // 第 3 塊：成功 toast 尾端接上封存殘留的處置結果（drop 用 error 樣式蓋過 success —— 有東西沒上傳不能是綠的；只有 defer 維持 success）。
       const _archNote=(archivedDropped.length>0?'（'+archivedDropped.length+' 筆封存期別的修改未上傳，已從待推清單移除；內容記在 Console 與 __lastSyncReport）':'')+(archivedDeferred.length>0?'（'+_deferTxt()+'）':'')+(reportMigrateWaiting.length>0?'（'+_reportMigrateWaitTxt(reportMigrateWaiting.length)+'）':'');
-      if(typeof showToast==='function') showToast('✓ 已同步 '+ok.length+' 筆到雲端'+(_mergedN>0?'（優化紀錄已合併雲端 '+_mergedN+' 筆）':'')+(_notesKeptN>0?'（調整備註已保留雲端 '+_notesKeptN+' 個品號）':'')+(_editsKeptN>0?'（編輯覆蓋值已保留雲端 '+_editsKeptN+' 個品號）':'')+_archNote, archivedDropped.length>0?'error':'success', archivedDropped.length>0?6000:undefined);
+      const _on=_otherNote(false);
+      if(typeof showToast==='function') showToast((_on?'✓ 蝦皮已同步 ':'✓ 已同步 ')+ok.length+' 筆到雲端'+(_mergedN>0?'（優化紀錄已合併雲端 '+_mergedN+' 筆）':'')+(_notesKeptN>0?'（調整備註已保留雲端 '+_notesKeptN+' 個品號）':'')+(_editsKeptN>0?'（編輯覆蓋值已保留雲端 '+_editsKeptN+' 個品號）':'')+_archNote+(_on?'。'+_on:''), archivedDropped.length>0?'error':'success', (_on||archivedDropped.length>0)?6000:undefined);
       // 同步成功後，把今天的調整摘要自動寫入該同事的工作日誌（失敗只記 console，不影響同步結果判定）
       try { if(window.App && typeof App._updateDailyProgressFromAdjustments === 'function') App._updateDailyProgressFromAdjustments({ pushToCloud: true }); }
       catch(e){ console.warn('[autoSummary profit]', e); }
@@ -3613,7 +3715,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       failed.forEach(f=>lines.push(f.rfKind==='undetermined' ? ('［本機與雲端不同·未覆蓋］'+f.key+'：無法判斷新舊，請負責的同事重新上傳正確的檔案') : ((f.rfKind==='cloudnewer'?'［雲端較新·未覆蓋］':'［失敗］')+f.key+'：'+f.msg)));
       skippedProblem.forEach(p=>lines.push('［'+(p.label||'讀不到')+'］'+p.key+'：'+p.reason));   // label：MOMO 刪除防線／商品主檔讀不到；其餘照舊「讀不到」
       skippedWillDelete.forEach(x=>lines.push('［保護未推］'+x.key+'：'+(x.cloudNewer?'雲端比這台電腦的新':'會刪雲端 '+x.willDelete+' 筆')+'（可能是同事的更新）'));
-      dirtyFailKeys.forEach(k=>lines.push('［登記失敗］'+k+(ok.indexOf(k)>=0?'（本次已重新推送，警告不再出現）':'（尚未重新推送，警告會持續出現）')));
+      dirtyFailKeys.forEach(k=>lines.push('［登記失敗］'+k+(ok.indexOf(k)>=0?'（本次已重新推送，警告不再出現）':_dfOther(k)?'（請到該頁重新上傳並同步，警告會持續出現）':'（尚未重新推送，警告會持續出現）')));
       let msg='成功 '+ok.length+' 筆。';
       if(_prodWarn) msg+='\n\n⚠ '+_prodWarn;   // 根治 2b：products 未上雲擺最前面、最顯眼（這正是 2026-08 靜默漏掉的那條）
       const _rfUndet=failed.filter(f=>f.rfKind==='undetermined');   // 對帳／運費：兩邊都沒時間戳、內容不同 → 沒覆蓋、本機不動
@@ -3622,10 +3724,11 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       if(_rfNewer.length) msg+='\n'+_rfNewer.length+' 份對帳／運費雲端比你本機新，沒有覆蓋（已把雲端版本寫回本機，畫面重新整理就是新版）；若確定要用自己的版本，請重新上傳後再同步。';
       if(failed.length-_rfNewer.length-_rfUndet.length>0) msg+='\n'+(failed.length-_rfNewer.length-_rfUndet.length)+' 筆沒推上雲端，資料還在本機 → 重整前請先匯出 Excel 備份，稍後再按同步重試。';
       if(skippedProblem.length) msg+='\n'+skippedProblem.length+' 筆在本機讀不到（可能損毀）→ 請到淨利表重新產生這些報表。';
-      if(skippedWillDelete.length) msg+='\n'+skippedWillDelete.length+' 項因'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪除雲端資料':'會刪除雲端資料')+'（可能是同事的更新）而未推送 → 請到該賣場的「同步預覽」逐項確認後再推。';
+      if(skippedWillDelete.length) msg+='\n'+skippedWillDelete.length+' 項因'+(skippedWillDelete.some(x=>x.cloudNewer)?'雲端較新，或會刪除雲端資料':'會刪除雲端資料')+'（可能是同事的更新）而未推送 → '+_wdWhere;
       if(dirtyFailKeys.length){
         const _dfUnhealed=dirtyFailKeys.filter(k=>ok.indexOf(k)<0), _dfHealed=dirtyFailKeys.filter(k=>ok.indexOf(k)>=0);
         if(_dfUnhealed.length) msg+='\n'+_dfUnhealed.length+' 把資料先前的「待同步登記」寫入失敗（多半是儲存空間滿了）→ 那些調整/編輯【沒有】被推上雲。請先清出空間、重打受影響的那幾筆再按同步；在此之前每次同步都會出現本提醒。';
+        if(_dfUnhealed.some(_dfOther)) msg+='\n酷澎、MOMO、PChome 的資料請到該頁重新上傳並同步。';
         if(_dfHealed.length) msg+='\n'+_dfHealed.length+' 把先前登記失敗的資料本次已重新推送成功，此警告之後不再出現。⚠ 這把 key 剛已重新推送，若剛才重打的不含當時那筆，請再確認。';
         msg+='\n（有登記失敗記錄時，本次不自動更新工作日誌摘要。）';
       }
@@ -3636,6 +3739,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
       if(archivedDropped.length) msg+='\n'+archivedDropped.length+' 筆封存期別的修改未上傳（該期已封存，已從待推清單移除）。';
       if(archivedDeferred.length) msg+='\n'+archivedDeferred.length+' 筆廣告調整未推送 → '+_deferTxt()+'。';
       if(reportMigrateWaiting.length) msg+='\n'+_reportMigrateWaitTxt(reportMigrateWaiting.length)+'。';
+      msg+=_otherModal();
       if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'淨利表同步未完成',message:msg,detail:lines.join('\n'),kind:'error'});
       else if(typeof showToast==='function') showToast('同步未完成：'+problems+' 筆有問題','error');
     }
@@ -14777,7 +14881,7 @@ function kpiBooksOpenMissingCostPanel(month){
     <div style="overflow:auto;padding:4px 20px 16px"><table style="width:100%;border-collapse:collapse;margin-top:8px">
       <thead><tr style="text-align:left;border-bottom:2px solid #eef0f3;color:#6b7280;font-size:12px"><th style="text-align:right;padding:6px 8px">#</th><th style="padding:6px 8px">原廠編號（貨號）</th><th style="padding:6px 8px">商品</th><th style="text-align:right;padding:6px 8px">數量</th><th style="text-align:right;padding:6px 8px">影響營收</th><th style="padding:6px 8px">補成本</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
-      <div style="font-size:11px;color:#9ca3af;margin-top:10px">已套用補零規則仍查不到的才列在此；存的成本只在這台電腦，記得按「☁ 同步雲端」推上雲。</div>
+      <div style="font-size:11px;color:#9ca3af;margin-top:10px">已套用補零規則仍查不到的才列在此；存的成本只在這台電腦，記得到 MOMO 頁按「☁ 同步雲端」推上雲。</div>
     </div></div>`;
 }
 function kpiBooksMissCostSave(month, code){
@@ -15314,7 +15418,7 @@ function kpiFridayOpenMissingCostPanel(month,site){
       <thead><tr style="text-align:left;border-bottom:2px solid #eef0f3;color:#6b7280;font-size:12px"><th style="text-align:right;padding:6px 8px">#</th><th style="padding:6px 8px">料號</th><th style="padding:6px 8px">商品</th><th style="text-align:right;padding:6px 8px">數量</th><th style="text-align:right;padding:6px 8px">影響營收</th><th style="padding:6px 8px">補成本</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
       ${blank.length?`<div style="font-size:12px;color:#b45309;margin-top:10px">另有 ${blank.length} 組料號是「-」（SCM 沒填、同訂單也補不回來；淨數量 ${_kpiNum(blank.reduce((t,e)=>t+e.qty,0))}）：沒有料號沒辦法查成本表，這裡不能補。</div>`:''}
-      <div style="font-size:11px;color:#9ca3af;margin-top:10px">已套用補零規則仍查不到的才列在此；存的成本只在這台電腦，記得按「☁ 同步雲端」推上雲。</div>
+      <div style="font-size:11px;color:#9ca3af;margin-top:10px">已套用補零規則仍查不到的才列在此；存的成本只在這台電腦，記得到 MOMO 頁按「☁ 同步雲端」推上雲。</div>
     </div></div>`;
 }
 // 商品成本格下方「⚠ 缺成本 N」（2026-11-04）：博客來寄倉／FriDay 主站用報表算成本時，成本表（套補零規則後）仍查不到的料號 → 點了開補成本視窗。
@@ -15713,7 +15817,7 @@ function kpiCoupangOpenMissingCostPanel(month){
     <div style="overflow:auto;padding:4px 20px 16px"><table style="width:100%;border-collapse:collapse;margin-top:8px">
       <thead><tr style="text-align:left;border-bottom:2px solid #eef0f3;color:#6b7280;font-size:12px"><th style="text-align:right;padding:6px 8px">#</th><th style="padding:6px 8px">原廠編號</th><th style="padding:6px 8px">商品</th><th style="text-align:right;padding:6px 8px">數量</th><th style="text-align:right;padding:6px 8px">影響營收</th><th style="padding:6px 8px">補成本</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
-      <div style="font-size:11px;color:#9ca3af;margin-top:10px">純數字條碼（本就無莫筆克對應）不列在此、不算漏補。存的成本只在這台電腦，記得按「☁ 同步雲端」推上雲。</div>
+      <div style="font-size:11px;color:#9ca3af;margin-top:10px">純數字條碼（本就無莫筆克對應）不列在此、不算漏補。存的成本只在這台電腦，記得到酷澎頁按「☁ 同步雲端」推上雲。</div>
     </div></div>`;
 }
 function kpiCoupangMissCostSave(month, code){
@@ -21755,30 +21859,14 @@ function momoRenderSub(shop){
 // ── MOMO 同步鈕（甲配/乙配 pill 列最右）+ 同步預覽視窗 ──
 //   #header-kpi-row（全域鈕所在）在 MOMO 頁被隱藏，MOMO 需自備入口；此鈕呼叫預覽 → 確認 → 全域 syncToCloud。
 // 唯讀待同步計數（只給 MOMO 同步鈕決定亮/暗用）：只數 key，不 mutate _pendingSyncKeys、不回填 Store。
-//   ⚠ 「不 parse value」只對【被數的那些 key】成立：為了跟 sweep 的 ec_notes|*_growth 條件一致，
-//     這裡會在迴圈【外】把 ec_notes_dirty 註冊表讀一次、轉成 Set 重複用（單一小陣列，不是逐 key 讀）。
-//     不要改成迴圈內每個 key 各呼叫一次 _notesIsDirty —— 那是 localStorage.getItem + JSON.parse × N。
-// ⚠️ 這裡的白名單前綴必須跟 _sweepAllLocalReportsIntoPending()（本檔搜 `function _sweepAllLocalReportsIntoPending`）
+// ⚠️ MOMO 各類的前綴必須跟 _sweepAllLocalReportsIntoPending()（本檔搜 `function _sweepAllLocalReportsIntoPending`）
 //    保持一致——那邊改了前綴，這邊也要一起改，否則鈕亮暗會跟實際會推的對不上。
+//    蝦皮報表、廣告／商品調整、編輯值不算（#575 第 2A 塊）：同步預覽不列它們，判準是 momoPageSyncs。
 function _momoSyncPendingCount(){
   const keys=new Set();
-  const _repMap=_REPORT_DIRTY_GATE?_reportDirtyRead().map:null;
-  const _repIn=k=>Object.prototype.hasOwnProperty.call(_repMap,k);
   // (1) 這個 session 已 _markPending 的（排除 marker / _summary_v1，比照 _realPendingCount）
   const _costDirty=(()=>{ try{ return momoCostDirtyGet().length>0; }catch{ return false; } })();   // #491：成本表 dirty 閘（sweep 同判準）。(1) 也要擋：同步成功後 momoSaveCostByOrigin 會再 _markPending，不擋鈕會整個 session 常亮
-  _pendingSyncKeys.forEach(k=>{ const _o=_pendingKeyOwner(k); if(_o!=='momo'&&_o!=='shopee')return; if(cupIsOptlogKey(k))return; /* 酷澎優化紀錄改由酷澎鈕推（2026-11-18） */if(k==='ec_momo_cost_by_origin'&&!_costDirty)return; if(_REPORT_DIRTY_GATE&&k.startsWith('ec|')&&!k.startsWith('ec|filemeta|')&&!_repIn(k)&&!_reportDirtyLocalFail.has(k))return; keys.add(k); });   // 白名單：只數 momo 自己的 key（＋蝦皮族 ec|／ec_notes|／ec_split|：momo 的同步會一併推它們，與下面 localStorage 那段同一批）。PChome／酷澎有自己的鈕，不洩漏進來
-  // ec_notes dirty 註冊表：迴圈外讀一次。三種狀態的判準與 _notesIsDirty（本檔搜 `function _notesIsDirty`）逐條對齊：
-  //   raw===null      註冊表不存在＝從沒人編輯過的正常空狀態 → 都不算（集合空）
-  //   非陣列 / throw  內容損毀或 localStorage 被擋 → notesDirtyAll=true（全算進去、鈕亮）
-  //   ⚠ 損毀時的 fail-safe 方向【刻意】與 _notesIsDirty 相同：兩份白名單不一致正是上面那段註解在防的事。
-  //     這裡回 true 最壞只是鈕多亮一次（不影響實際推送）；回 false 會變成「鈕是暗的、按下去卻推得出東西」。
-  let notesDirtySet=null, notesDirtyAll=false;
-  try{
-    const raw=localStorage.getItem('ec_notes_dirty');
-    if(raw===null) notesDirtySet=new Set();
-    else{ const a=JSON.parse(raw); if(Array.isArray(a)) notesDirtySet=new Set(a); else notesDirtyAll=true; }
-  }catch{ notesDirtyAll=true; }
-  const notesDirtyHas=k=>notesDirtyAll||!!(notesDirtySet&&notesDirtySet.has(k));
+  _pendingSyncKeys.forEach(k=>{ if(!momoPageSyncs(k,_pendingKeyOwner,cupIsOptlogKey))return; if(k==='ec_momo_cost_by_origin'&&!_costDirty)return; keys.add(k); });   // #575：跟同步預覽同一支判斷（momo 自己的＋ec_split＋規則設定）。蝦皮報表、調整、編輯值由蝦皮鈕推；酷澎、PChome 有自己的鈕
   // (2) localStorage 裡符合 sweep 白名單前綴的——重整後 session 標記已清空，靠這個撐起亮暗（只讀 key 名，不 parse value）
   //   2026-11-18 小修③：ec_momo_products|* 改成跟 sweep 同判準（_momoIsDirty：dirty 註冊表有這把才算）。舊版只看 key 在不在 →
   //   每台開過 MOMO 的電腦鈕都常亮、按下去預覽卻是空的。dirty 註冊表迴圈外讀一次（同 _momoIsDirty 的讀法與 fail 方向：讀壞＝都不算，跟 sweep 一致）。
@@ -21787,9 +21875,7 @@ function _momoSyncPendingCount(){
     for(let i=0;i<localStorage.length;i++){
       const k=localStorage.key(i); if(!k) continue;
       if((k.startsWith('ec_momo_products|') && _prodDirtySet.has(k)) ||(_momoRfIsKey(k) && _momoRfDirtyHas(k)) || k.startsWith('ec_momo_c1105_ship|') || k.startsWith('ec_momo_moplus_orders|') || k.startsWith('ec_momo_moplus_unreg|') || k.startsWith('ec_momo_rent|') || k.startsWith('ec_momo_f1102|') || k.startsWith('ec_momo_s1103|') || (k.startsWith('ec_momo_optlog|') && !cupIsOptlogKey(k)) || (k.startsWith('ec_momo_moplus_origins|') && _momoOIsDirty(k)) /* 酷澎優化紀錄（麻吉／露營館）改由酷澎鈕推、這裡不算；origins：與 sweep 逐條同條件（dirty 才算，F2） */ || momoIsShardedE001Key(k) || (k==='ec_momo_cost_by_origin' && _costDirty)   /* #491：cost 只有 dirty 非空才算（與 sweep 同判準 momoCostDirtyGet().length>0）。cost 已上雲：計入待推數（meta 隨 cost 一起、不單列）；E001 用 sharded 判準擋 2 段殘留。酷澎報表、退貨、備註不算（#575）：MOMO 預覽不列它們，算進來鈕會亮、點開卻是空的 */
-         || (k.startsWith('ec_notes|') && /_growth$/.test(k) && notesDirtyHas(k))   /* 商品調整：與 sweep 逐條同條件（dirty 才算）。廣告調整不算——它走 syncToCloud 的當期閘門，不經 sweep */
-         || k.startsWith('ec_split|')   /* 拆分試算：與 sweep 逐條同條件（只看前綴、沒有 dirty 閘）。判準要與那邊逐字相同，見 _sweepAllLocalReportsIntoPending 的 ec_split 分支 */
-         || (k.startsWith('ec|') && !k.startsWith('ec|filemeta|') && (!_REPORT_DIRTY_GATE || (_repIn(k) && !_reportDirtyHold.has(k))))) keys.add(k);
+         || k.startsWith('ec_split|')   /* 拆分試算：本機有就算（沒有登記）。蝦皮鈕被刪除守衛擋下時要靠這顆鈕推，2B 做好登記再改 */) keys.add(k);
     }
   }catch{}
   return keys.size;
@@ -21964,13 +22050,13 @@ async function momoOpenSyncPreview(shop, opts){
   let items=_momoCollectPending(shop);
   // 酷澎分頁入口（opts.scope==='coupang'）：收集後只留酷澎三 kind ＋該賣場（key 第 2 段），
   //   其餘通路（MOMO/蝦皮）的 pending 不進此預覽也不會被推 → 保證「只推酷澎」。
-  //   不傳 opts（MOMO/蝦皮全域鈕）＝原況：列全部 pending，零影響。
+  //   不傳 opts（MOMO 鈕）＝只列 MOMO 頁管的（momoPageSyncs）。
   if(opts && opts.scope==='coupang'){
     const only=opts.shop;
     items=items.filter(it=>((it.kind==='酷澎報表'||it.kind==='酷澎退貨'||it.kind==='酷澎備註'||it.kind==='酷澎商品主檔'||cupIsOptlogKey(it.key)) && (!only || String(it.key).split('|')[1]===only))
       || (it.kind==='MOMO成本表' && _cupCostNeedsPush()));   // 2026-11-18：酷澎優化紀錄（該賣場）＋共用成本表（dirty 才列，同 #491）也由酷澎鈕推
   }
-  else items=items.filter(it=>_pendingKeyOwner(it.key)!=='coupang' && !cupIsOptlogKey(it.key));   // #575：酷澎報表、退貨、備註也只在酷澎預覽列（不列 ⇒ 沒勾到 ⇒ 不推）。   // PR-C2：酷澎商品主檔只在酷澎同步鈕的預覽出現（MOMO／蝦皮預覽沒勾到 ⇒ syncToCloud 也不會跑它）；2026-11-18：酷澎優化紀錄同理
+  else items=items.filter(it=>momoPageSyncs(it.key,_pendingKeyOwner,cupIsOptlogKey));   // #575：MOMO 頁只列 momo 自己的＋ec_split＋規則設定，跟鈕亮暗同一支判斷。酷澎由酷澎鈕推；蝦皮報表、調整、編輯值由蝦皮鈕推
   let cloud={};
   try{ const snap=await window.__cloudProfit.getDoc(); cloud=snap.exists()?(snap.data()||{}):{}; }
   catch(e){ const m=(e&&e.message)||String(e); if(window.App&&typeof App.showAlertModal==='function') App.showAlertModal({title:'讀取雲端失敗',message:'無法讀取雲端現況，請稍後再試。',detail:m,kind:'error'}); else if(typeof showToast==='function') showToast('讀取雲端失敗','error'); return; }
@@ -22056,7 +22142,7 @@ async function momoOpenSyncPreview(shop, opts){
   if(cupRepItems.length && window.__cloudCoupang){
     await Promise.all(cupRepItems.map(async it=>{
       const pp=it.key.split('|');   // ['ec_coupang', shop, month]
-      try{ const s=await window.__cloudCoupang.getDoc(pp[1], pp[2]); cupCloud[it.key]= s.exists()?(s.data()||{}):undefined; }
+      try{ const s=await window.__cloudCoupang.getDoc(pp[1], pp[2]); cupCloud[it.key]= s.exists()?(s.data()||{}):undefined; it.serverMissing=!s.exists()&&!(s.metadata&&s.metadata.fromCache); }   // #611：serverMissing＝伺服器確認沒有這一份
       catch(e){ cupCloud[it.key]={__error:true}; }
     }));
   }
@@ -22209,7 +22295,11 @@ async function momoOpenSyncPreview(shop, opts){
   });
   // P3(1) 通用防呆：顯示「雲端 0 / 新增」但本機筆數 > 500 → 很可能是雲端讀取失敗（不是真的新增），標可疑、預設不勾。
   //   防的是未來又有 key 搬走、預覽讀取端沒跟上（第 5 次）→ 整包覆蓋 + 雲端誤判 0 = 靜默資料損失。cost_by_origin 已是 localonly、不套此規則。
-  items.forEach(it=>{ if(it.status==='new' && (it.localCount||0)>500 && it.kind!=='酷澎商品主檔') it.suspicious=true; });
+  items.forEach(it=>{ if(it.status==='new' && (it.localCount||0)>500 && it.kind!=='酷澎商品主檔' && !(it.kind==='酷澎報表' && it.serverMissing)) it.suspicious=true; });   // #611：酷澎報表新月份常超過 500 個商品，伺服器確認沒有這一份就是真的新增；只讀到快取照舊標
+  // 預設不勾（不標紅）：拆分試算沒有新舊可比；酷澎報表／退貨讀不到雲端時不知道會蓋掉什麼
+  items.forEach(it=>{ it.noPre=String(it.key).startsWith('ec_split|') || (it.status==='readfail' && (it.kind==='酷澎報表'||it.kind==='酷澎退貨')); });
+  // F1102、E001、MO+ 訂單數／未建檔：雲端那份比較新 ⇒ 標紅、預設不勾、勾回要再確認（#575 第 2A 塊）
+  items.forEach(it=>{ if(it.status==='diff' && momoCloudNewer(it.key,it.localVal,it._cloudVal)) it.conflict=true; });
   // 差異明細掛到每筆 diff item（modal 顯示 + 報告都用）
   items.forEach(it=>{ if(it.status==='diff' && it.kind!=='酷澎商品主檔' && !it.diff){ try{ it.diff=momoDiffDetail(it.localVal, it._cloudVal); }catch(e){ it.diffErr=String(e&&e.message||e); } } });
   // 臨時止血：算「這次推會從雲端刪掉幾筆」（雲端有本機無）。>0 → 預設不勾＋紅字警告。
@@ -22278,6 +22368,7 @@ function momoRenderSyncPreviewModal(shop, items, opts){
     }
     if(it.status==='same')   return `<span style="color:#9ca3af">無變更</span>`;
     if(it.status==='uncomparable') return `<span style="color:#9ca3af">無法比對（不同 collection）</span>`;
+    if(it.status==='readfail' && it.noPre) return `<span class="mm-sync-rf">無法比對（雲端讀取失敗，預設不推）</span>`;
     if(it.status==='readfail') return `<span style="color:#d97706">無法比對（雲端讀取失敗，仍會整包覆蓋）</span>`;
     const cnt=(it.cloudCount!==it.localCount)?`（雲端 ${it.cloudCount} / 本機 ${it.localCount} 筆）`:'';
     if(it.conflict) return `<span style="color:#dc2626;font-weight:700" title="雲端在你載入後又被更新過（可能是同事推的），推了會用你的舊資料整包蓋掉雲端較新版本${cnt}">⚠ 雲端較新，預設不推</span>`;   // 【2】版本比對命中
@@ -22304,7 +22395,7 @@ function momoRenderSyncPreviewModal(shop, items, opts){
       <td style="padding:6px 8px;color:${typeColor[it.kind]||'#6b7280'};font-weight:600;white-space:nowrap"${(_isCup&&it.kind==='MOMO成本表')?' title="甲配／MO+／酷澎三平台共用；推送會一併推 MOMO 頁補的成本"':''}>${(_isCup&&it.kind==='MOMO成本表')?'共用成本表':it.kind}</td>
       <td style="padding:6px 8px;text-align:right;font-variant-numeric:tabular-nums"${_cntTitle(it)}>${_cntCell(it,it.localCount)}</td>
       <td style="padding:6px 8px;text-align:right;font-variant-numeric:tabular-nums">${_cntCell(it,it.cloudCount)}</td>
-      <td style="padding:6px 8px">${statusCell(it)}${it.status==='diff'?diffHtml(it):''}</td>
+      <td style="padding:6px 8px">${statusCell(it)}${String(it.key).startsWith('ec_split|')?'<div class="mm-sync-note">蝦皮的拆分試算，蝦皮頁同步會推；在那邊被擋下時才在這裡勾選</div>':''}${it.status==='diff'?diffHtml(it):''}</td>
     </tr>`;
   const anySuspicious=items.some(it=>it.suspicious);   // P3(1)：雲端0但本機>500
   const changed=items.filter(it=>it.status!=='same'), unchanged=items.filter(it=>it.status==='same');   // localonly 收進無變更區、不進待推
@@ -22313,7 +22404,7 @@ function momoRenderSyncPreviewModal(shop, items, opts){
       <th style="padding:6px 8px">資料 key</th><th style="padding:6px 8px">類型</th><th style="padding:6px 8px;text-align:right">本機</th><th style="padding:6px 8px;text-align:right">雲端</th><th style="padding:6px 8px">狀態 / 差異</th>
     </tr></thead>`;
   const mainHtml = changed.length
-    ? `<table style="width:100%;border-collapse:collapse;font-size:12px">${theadHtml}<tbody id="mm-sync-main-body">${changed.map(it=>rowHtml(it,!it.conflict && !it.suspicious && !(it.willDelete>0))).join('')}</tbody></table>`
+    ? `<table style="width:100%;border-collapse:collapse;font-size:12px">${theadHtml}<tbody id="mm-sync-main-body">${changed.map(it=>rowHtml(it,!it.conflict && !it.suspicious && !it.noPre && !(it.willDelete>0))).join('')}</tbody></table>`
     : `<div style="padding:18px;text-align:center;color:#9ca3af;font-size:13px">目前沒有需要同步的項目${unchanged.length?`（另有 ${unchanged.length} 項無變更）`:''}</div>`;
   const unchangedHtml = unchanged.length
     ? `<details class="mm-sync-unchanged"><summary>另有 ${unchanged.length} 項無變更 · 展開（預設不推，可個別勾）</summary><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px"><tbody>${unchanged.map(it=>rowHtml(it,false)).join('')}</tbody></table></details>`
@@ -29538,7 +29629,7 @@ function _cupPendingKeys(shop){   // 待同步集合中屬酷澎的 key；給 sh
   return out;
 }
 // 酷澎的優化紀錄（2026-11-18 第 1 塊，A 案）：資料仍是 ec_momo_optlog|麻吉／露營館 → app/optlog_麻吉／露營館（__cloudOptlog，推送走 momoSyncOptlog）。
-//   只改「哪個鈕推」：酷澎鈕推、MOMO 鈕不列也不算（_momoSyncPendingCount、momoOpenSyncPreview）。蝦皮全域鈕（syncToCloud 不帶 allowKeys）照舊全推。
+//   只改「哪個鈕推」：酷澎鈕推、MOMO 鈕不列也不算（_momoSyncPendingCount、momoOpenSyncPreview）。蝦皮全域鈕不推酷澎（#575 第 2A 塊）。
 //   用 function 宣告（hoist）：_momoSyncPendingCount 在本檔前面就會呼叫。
 function cupIsOptlogKey(k){ return typeof k==='string' && (k==='ec_momo_optlog|麻吉' || k==='ec_momo_optlog|露營館'); }
 // 這家的優化紀錄按同步會不會真的寫東西：用 _syncOptlogDoc 同一套合併算一次，跟雲端文件比（品號內容、墓碑）。只讀、不寫。
@@ -40896,7 +40987,7 @@ function pchomeCostFile(shop,e){
     var added=r.added||0, updated=r.updated||0, prot=(r.protected&&r.protected.length)||0;
     var pc=pchomeApplyCostTable(oldMap);   // 兩個賣場共用同一份商品主檔 → 一次上傳兩邊一起更新
     if(pc&&pc.changed){ try{ PCHOME_OV_SHOPS.forEach(function(s){ pchomeRefreshSyncBtn(s); }); }catch(e){} }   // #490 同類：主檔有改 → 兩家同步鈕立刻亮
-    if(msg){ msg.textContent='已匯入共用成本表：新增 '+added+'、更新 '+updated+(prot?('、保留人工值 '+prot):'')+'（四賣場共用）。PChome 商品成本同步更新 '+pc.changed+' 個（轉單、寄倉一起）'+(pc.kept?('，手動改過的 '+pc.kept+' 個保留'):'')+'。到「☁ 同步雲端」推上雲（成本表隨 MOMO 同步）。'; msg.style.color='#059669'; }
+    if(msg){ msg.textContent='已匯入共用成本表：新增 '+added+'、更新 '+updated+(prot?('、保留人工值 '+prot):'')+'（四賣場共用）。PChome 商品成本同步更新 '+pc.changed+' 個（轉單、寄倉一起）'+(pc.kept?('，手動改過的 '+pc.kept+' 個保留'):'')+'。'+(pc.changed>0?'PChome 商品成本請在這一頁按「☁ 同步雲端」；':'')+'共用成本表請到 MOMO 頁按「☁ 同步雲端」。'; msg.style.color='#059669'; }
   }).catch(function(err){
     var m=(err&&err.message)||String(err);
     if(msg){ msg.textContent='解析失敗：'+(/password/i.test(m)?'檔案有密碼保護，請先解密再上傳。':m); msg.style.color='#dc2626'; }

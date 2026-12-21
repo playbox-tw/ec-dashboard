@@ -445,7 +445,7 @@ ESM 有個致命陷阱必須牢記：
   - **寫**：只有 `window.__cloudCoupangProducts.setShop(shop, shards)`（shards 一定 4 片，`writeBatch` 一次寫 4 份；成功回 `{ ok:true }`，被唯讀／本機防護擋下回 `undefined`）。呼叫端只有 profit.js `cupSyncProductsMerge`。
   - **合併**（`cupProductsCloudMerge`，外包 `momoProductsPlanMerge` 的 last-pushed 模型）：逐選項比**資料自己的時間**——雲端 `lastSeen` 較新就保留雲端那筆（`keptCloud`）；`firstSeen` 取兩邊非空較早；`latestExport` 取較大；沒有 lastpushed＝bootstrap、不刪任何雲端選項。刪除防線照 MOMO（`_momoDelGuardLevel`，confirm 要在 syncToCloud 預檢先問完、abort 直接停）。任一片 > 700 KB 停、> 300 KB log 黃字。讀雲端一律 `'server'`，讀不到就停（不當成雲端空）。
   - **閘門** `window.__CUP_PRODUCTS_ENFORCE`（profit.js）：**true（2026-11-18 C3）**＝按酷澎「☁ 同步雲端」真的寫（setShop＋讀回確認）。切之前 2026-11-18 14:12～14:13 在正式站用 `__cupProductsMergeEnforce` 兩館各真寫一次（露營館 485、麻吉 3724，寫後 shadow 推 0 刪 0；寫前備份 ec-backup-20261118-1411.json）。改回 false＝只算不寫（印 `[cup products merge SHADOW]`、存 `window.__cupLastMergePlan`）。
-    閘門 false 時：酷澎同步鈕的預覽列「酷澎商品主檔」＋灰字「試跑中」，確認後結尾列「試跑中，未寫入」；蝦皮全域鈕全推只 console.log、不列問題；MOMO 預覽不列（MOMO 預覽任何時候都不列主檔）。
+    閘門 false 時：酷澎同步鈕的預覽列「酷澎商品主檔」＋灰字「試跑中」，確認後結尾列「試跑中，未寫入」；蝦皮鈕不推酷澎、不讀雲端；MOMO 預覽不列（MOMO 預覽任何時候都不列主檔）。
   - 🔴 **enforce 成功條件**（純函式 `cupProductsWriteConfirmed`）：`setShop` 回傳值**嚴格等於** `{ok:true}`，而且寫完再 `getDoc(shop,'server')` 讀回：4 片都存在、每片筆數跟寫的一樣、合計＝合併筆數、`latestExport` 一樣。全部成立才寫回本機（合併結果）→ lastpushed＝合併結果簽名 → 清 dirty；任一不符 ⇒ 本機、lastpushed、dirty 都不動，Console 紅字「寫入未確認」。
   - **上傳預覽**（商品同步分頁）比「本機與雲端 `latestExport` 較新的那個」：比雲端舊 ⇒ 紅框＋勾「我確定」才能套用（合併仍逐筆保留較新的，不會倒退）；雲端還沒到齊（沒快照、`fromCache`、1～3 片）⇒「雲端主檔載入中」、套用鈕停用，收到快照自動重畫；雲端確定 0 片＝雲端沒有，可套用。
   - **Console**：`__cupProductsMergeShadow(shop)`（只算）、`__cupProductsMergeEnforce(shop)`（單通路真寫、不看閘門，C3 驗收才用）、`__cupProductsState()`（含 cloud 欄位）、`__cupLastMergePlan`。本機測試 `__cupProductsMock({shop, newer, newerSkus, latestExport, fromCache, shardsSeen, from})`／`__cupProductsMock(null)`：只在 localhost／127.0.0.1 定義、只改記憶體；開著時 enforce 一律拒絕。node 測試 `scripts/coupang-products.test.cjs`。
@@ -666,12 +666,18 @@ ESM 有個致命陷阱必須牢記：
   - **讀取**：開頁 `_cupRdBoot` 把登記的版本放進 `_profitMem` 並撿回待推，所以重新整理後酷澎鈕會亮；`__momoShouldSkipCloudOverwrite` 擋雲端覆蓋，畫面留本機那份。
     本機那份不能代表登記的版本時記在 `_cupRdHold`（不推、不擋雲端）：`bad`＝解不開，不刪不改，同步列「本機讀不到」，要重新上傳；`lost`＝沒有或比登記舊，比對雲端後處理（本機較新就重新登記，否則移除登記並跳提示）。
   - **預覽**：只有酷澎鈕的預覽列酷澎報表、退貨、備註，MOMO 預覽與 MOMO 鈕的計數（`_momoSyncPendingCount`）都不含，**改一邊就要改另一邊**。內容（商品列＋訂單清單）不同而且雲端 ts 較新 ⇒ 標紅、預設不勾；手動勾了就是整份覆蓋。
-    蝦皮鈕全推時 `_momoFullPushDeleteGuard` 遇到同樣情況一律不推，提示「雲端比這台電腦的新」。登記過但內容跟雲端相同時，預覽顯示「無變更」、鈕仍會亮，勾選推一次才清。
+    蝦皮鈕不推酷澎（#575 第 2A 塊）。登記過但內容跟雲端相同時，預覽顯示「無變更」、鈕仍會亮，勾選推一次才清。
   - **一次性比對（部署前留下、沒登記的本機資料）**：旗標 `ec_coupang_report_dirty_migrated_v1`，全部判完才設；判斷表是純函式 `cupRdDecide`：雲端沒有或本機 ts 較新＝登記；雲端較新或相同＝不登記；本機解不開＝只報告；
     讀不到雲端或只有快取回應＝下次再比（🔴 不能當成雲端沒有）。**本機資料一律不刪**。唯讀帳號不比。登記內容損毀＝清空並拿掉旗標，重新比對。開酷澎預覽前會等比對最多 8 秒（`_cupRdSettle`）。
   - **回滾**：沒有開關，要還原 `2d37af4` 再部署；還原後 sweep 回到「本機有就推」，舊電腦按蝦皮鈕又會把舊退貨推上去。
-  - **已知限制**：兩台同改同一份是後推者贏。蝦皮鈕仍會順便推登記過的酷澎資料（#575 第 2 塊還沒做）。部署時要請大家重新整理：舊分頁存的不會登記，比對完成後也不會再撿到，要重新上傳。
+  - **已知限制**：兩台同改同一份是後推者贏。部署時要請大家重新整理：舊分頁存的不會登記，比對完成後也不會再撿到，要重新上傳。
   - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：`__cupDirtyState()`。純函式在 profit.js `CUP-DIRTY-PURE-BEGIN/END`，node 測試 `scripts/coupang-dirty.test.cjs`。
+- 蝦皮鈕只推蝦皮（#575 第 2A 塊，2026-12-21；純函式 profit.js `SHOPEE-ONLY-PURE-BEGIN/END`，node 測試 `scripts/shopee-only-sync.test.cjs`）：
+  - `syncToCloud` 沒傳 `allowKeys`＝蝦皮鈕：歸屬是 momo／coupang／pchome 的一律不推、登記不清，收尾提示各頁還有幾筆。掃描剛撿進來的立刻放回去，這次開頁存過的留在待推。有傳 `allowKeys` 的（各預覽、MO+ 自動推）照舊。
+  - 🔴 新增通路或新的 key 要改 `_pendingKeyOwner`。歸屬不明（含分析／成長／測試規則）照推；過濾一律寫「排除其他三個通路」，不可以寫「只留 shopee」，會無聲漏推。
+  - MOMO 鈕亮暗（`_momoSyncPendingCount`）與 MOMO 預覽共用 `momoPageSyncs`：只管 momo 自己的＋`ec_split`＋規則設定，不列蝦皮報表、調整、編輯值。蝦皮鈕被刪除守衛擋下的只會是後兩種，要到 MOMO 預覽勾選推；`ec_split` 預設不勾。
+  - MOMO 預覽：F1102（`exportedAt`）、E001 與 MO+ 訂單數／未建檔（`uploadedAt`）內容不同而且雲端較新 ⇒ 標紅、預設不勾、勾回要確認（純函式 `momoCloudNewer`，換成數字比；看不懂、空白、相同都照舊打勾）。S1103、倉租、C1105 還沒有（2B）。
+  - 還沒登記的 7 類 MOMO 上傳（`MOMO_UPLOAD_NO_REG`）本機有就算待推，提示不數筆數、一次開頁只講一次（第 2B 塊才做登記）。
 - MOMO 商品主檔本機壓縮（docs/plan-momo-compress.md §8 第 1 塊＝讀取端相容 LZ1、§9 第 2 塊＝寫入壓縮＋就地壓縮；firebase.js 的 hook 是可選的第 3 塊，還沒做）：
   - 範圍只有 `ec_momo_products|<通路>` 與 `ec_momo_products_lastpushed|<通路>`；`ec_momo_cost_by_origin`（含 `_meta`）不壓（#175，firebase.js 直接 `JSON.parse` 它）。
   - 讀：一律走 `_momoLsRead(k, 'array'|'sigmap')` / `_momoLsReadNote`（回 `{state:'absent'|'ok'|'bad'}`；舊 JSON 不檢查形狀＝跟改版前逐字相同）。

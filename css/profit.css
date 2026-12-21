@@ -692,6 +692,9 @@ tbody tr:hover td[style*="position:sticky"]{background:#fafbff !important;}
 .mm-sync-diff[open]>summary::before{content:'▾ ';}
 .mm-sync-diff[open]>summary{margin-bottom:3px;}
 .mm-sync-diff-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;}
+/* 同步預覽：酷澎讀不到雲端（預設不勾）、拆分試算的說明小字 */
+.mm-sync-rf{color:#b45309;font-weight:600;}
+.mm-sync-note{font-size:11px;color:#6b7280;margin-top:2px;}
 /* 同步預覽：無變更項收合區 */
 .mm-sync-unchanged{margin-top:10px;border-top:1px dashed #eef0f2;padding-top:8px;}
 .mm-sync-unchanged>summary{cursor:pointer;color:#9ca3af;font-size:12px;user-select:none;list-style:none;}
