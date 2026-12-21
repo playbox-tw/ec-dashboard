@@ -694,6 +694,15 @@ tbody tr:hover td[style*="position:sticky"]{background:#fafbff !important;}
 .mm-sync-diff-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;}
 /* 同步預覽：酷澎讀不到雲端（預設不勾）、拆分試算的說明小字 */
 .mm-sync-rf{color:#b45309;font-weight:600;}
+/* PChome 同步預覽的商品主檔那一列（#608 逐欄合併） */
+#pchome-sync-ov tr:has(> .pch-pm-cell) > td{vertical-align:top;}
+#pchome-sync-ov td.pch-pm-cell{text-align:left;white-space:normal;min-width:240px;}
+.pch-pm-ok{color:var(--text);font-weight:600;}
+.pch-pm-warn{color:var(--danger);font-weight:700;}
+.pch-pm-sub{font-size:11px;color:var(--text-muted);line-height:1.6;margin-top:2px;}
+.pch-pm-row{line-height:1.6;overflow-wrap:anywhere;}
+.pch-pm-discard{margin-top:6px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text-muted);font-size:11px;cursor:pointer;}
+.pch-pm-discard:hover{color:var(--danger);border-color:var(--danger);}
 .mm-sync-note{font-size:11px;color:#6b7280;margin-top:2px;}
 /* 同步預覽：無變更項收合區 */
 .mm-sync-unchanged{margin-top:10px;border-top:1px dashed #eef0f2;padding-top:8px;}
