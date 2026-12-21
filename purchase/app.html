@@ -680,8 +680,13 @@ let LOGBC = {};
 // 已經存成叫貨單（傳到倉儲後台）的那幾批＝上一輪，叫貨頁不再顯示；要看請到「叫貨單」
 function indexLog() { LOGBC = {}; const sv = LOG.filter(r => r.bo && r.status !== '取消'); const saved = new Set(sv.map(r => r.batch));
   const lastSaved = sv.reduce((m, r) => String(r.at) > m ? String(r.at) : m, '');   // 最後一次存叫貨單之前的紀錄也算上一輪
-  for (const r of LOG) { if (r.status === '取消' || r.bo || saved.has(r.batch) || (lastSaved && String(r.at) <= lastSaved)) continue; const p = LOGBC[r.bc]; if (!p || String(r.at) > String(p.at) || (String(r.at) === String(p.at) && r.order1688 && !p.order1688)) LOGBC[r.bc] = r; } }
-function lastOrder(bc) { return LOGBC[bc]; }
+  for (const r of LOG) { if (r.status === '取消' || r.bo || saved.has(r.batch) || (lastSaved && String(r.at) <= lastSaved)) continue; const p = LOGBC[r.bc]; if (!p || String(r.at) > String(p.at) || (String(r.at) === String(p.at) && r.order1688 && !p.order1688)) LOGBC[r.bc] = r; }
+  // 例外（12/21）：最近一張叫貨單裡還沒填 1688 訂單號的品（先傳倉儲後台、單號晚點補）照樣算這一輪：
+  // 「1688 沒下到單」列得出來、訂單號欄可以補填、可以補下單檔。這一輪已經有新紀錄的條碼以新紀錄為準。
+  LOGPEND = {}; const lastBo = sv.reduce((m, r) => (!m || String(r.at) > String(m.at)) ? r : m, null);
+  if (lastBo) for (const r of sv) { if (r.bo !== lastBo.bo || r.order1688) continue; const p = LOGPEND[r.bc]; if (!p || String(r.at) > String(p.at)) LOGPEND[r.bc] = r; } }
+let LOGPEND = {};
+function lastOrder(bc) { return LOGBC[bc] || LOGPEND[bc]; }
 // 訂單號欄的輸入框（12/03）：oNew＝這一輪還沒有紀錄 → 新增一筆手動填單；oFill＝已有紀錄但還沒單號 → 直接填進去
 document.getElementById('tbody').addEventListener('change', async e => {
   const i = e.target; if (!i.classList || !(i.classList.contains('oNew') || i.classList.contains('oFill'))) return;
