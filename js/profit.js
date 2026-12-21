@@ -3479,7 +3479,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
         else{ skippedProblem.push({key:pk,reason:'PChome 商品歷程雲端層未就緒'}); }
         return;
       }
-      if(pk==='ec_pchome_products'){   // 商品主檔：獨立 doc app/pchome_products（整包 list 一欄、整份覆蓋；語意同搬出前的 app/profit 欄位）
+      if(pk==='ec_pchome_products'){   // 商品主檔：獨立 doc app/pchome_products（整包 list 一欄；逐欄合併，見 pchomeSyncProducts）
         if(window.__cloudPchomeProducts){ tasks.push({key:pk, run:()=>pchomeSyncProducts()}); }
         else{ skippedProblem.push({key:pk,reason:'PChome 商品主檔雲端層未就緒'}); }
         return;
@@ -3659,7 +3659,7 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     //   報表：推送途中又改過（或唯讀）⇒ dirty 與 pending 都留著，下次推新版。
     const _repClean=new Set(ok.filter(k=>_reportSentTs.has(k)&&_reportPushedClean(k,_reportSentTs.get(k))));
     const _cupClean=new Set(ok.filter(k=>_cupRdSentTs.has(k)&&_cupRdPushedClean(k,_cupRdSentTs.get(k))));   // 酷澎報表／退貨：同一條規則（#575）
-    ok.forEach(k=>{ if(_REPORT_DIRTY_GATE&&_reportSentTs.has(k)&&!_repClean.has(k)) return; if(_cupRdSentTs.has(k)&&!_cupClean.has(k)) return; _pendingSyncKeys.delete(k); });
+    ok.forEach(k=>{ if(_REPORT_DIRTY_GATE&&_reportSentTs.has(k)&&!_repClean.has(k)) return; if(_cupRdSentTs.has(k)&&!_cupClean.has(k)) return; if(k==='ec_pchome_products'&&!_pchProdPushClean) return; _pendingSyncKeys.delete(k); });
     _cupClean.forEach(k=>{ _cupRdDirtyDelIfTs(k,_cupRdSentTs.get(k)); });
     _repClean.forEach(k=>{ _reportDirtyDelIfTs(k,_reportSentTs.get(k)); });
     //   ⚠ 兩份 dirty（key 級 ec_notes_dirty / 品號級 ec_notes_items_dirty）【必須同生同滅】，
@@ -3677,7 +3677,8 @@ async function syncToCloud(shop, allowKeys){   // allowKeys=Set → 只推選中
     ok.forEach(k=>{ if(k.startsWith('ec_momo_moplus_origins|')){ try{ _momoODirtyDel(k); }catch{} try{ momoOriginsShadowPushed(k); }catch{} } });   // origins 同理：真的推成功才清持久化 dirty；失敗留著繼續保護本機
     // 酷澎商品主檔（PR-C2）：dirty／lastpushed／本機主檔只在 cupSyncProductsMerge 讀回確認後才更新（task 沒確認就 throw → 進 failed、不會出現在 ok），這裡刻意不再清一次。
     ok.forEach(k=>{ if(cupIsNoteKey(k)){ try{ _cupNoteKeyDirtyDel(k); _cupNoteItemsDirtyClear(k); }catch{} } });   // 酷澎備註：兩層 dirty 同一迴圈相鄰清（只清推成功的 key；失敗留著下次再推）
-    ok.forEach(k=>{ if(k==='ec_pchome_recon'||k==='ec_pchome_products'||k==='ec_pchome_orders'||k==='ec_pchome_history'||k.indexOf('ec_pchome_optlog|')===0){ try{ pchomeDirtyDel(k); }catch{} } });   // PChome recon/主檔/訂單明細/優化紀錄/歷程：真的推成功才清持久 dirty（失敗留著繼續保護＋繼續算待推）
+    ok.forEach(k=>{ if(k==='ec_pchome_products'&&!_pchProdPushClean) return;   // 推送途中又改過、或別的分頁還有沒推的 → 待推留著（#608）
+      if(k==='ec_pchome_recon'||k==='ec_pchome_products'||k==='ec_pchome_orders'||k==='ec_pchome_history'||k.indexOf('ec_pchome_optlog|')===0){ try{ pchomeDirtyDel(k); }catch{} } });   // PChome recon/主檔/訂單明細/優化紀錄/歷程：真的推成功才清持久 dirty（失敗留著繼續保護＋繼續算待推）
     ok.forEach(k=>{ _dirtyFailClear(k); });   // E-0a 第三塊：這把 key 真的推成功 → 清失敗記錄。報告吃 dirtyFailSnap（上方快照），本行蓋不掉本次報告；殘餘風險（同 key 別筆編輯也會洗綠）已在 modal 文案明示
     if(skippedByDesign.length) console.log('[syncToCloud] 略過 filemeta '+skippedByDesign.length+' 筆（不上雲）');
     _report('done',{ok,failed,skippedProblem,skippedByDesign,skippedNotDirty,skippedWillDelete,optlogMerges:_optlogMerges,notesMerges:_notesMerges,editsMerges:_editsMerges,dirtyWriteFailures:dirtyFailSnap});
@@ -38753,8 +38754,9 @@ function pchomeLoadProducts(){ var k=pchomeProductsKey();
   try{ if(Store._mem&&Store._mem[k]) return Store._mem[k]; }catch(e){}
   try{ var l=localStorage.getItem(k); if(l) return JSON.parse(l); }catch(e){}
   return []; }
-function pchomeSaveProducts(arr){ var k=pchomeProductsKey();
-  try{ localStorage.setItem(k, JSON.stringify(arr)); }catch(e){}
+function pchomeSaveProducts(arr){ var k=pchomeProductsKey(), tab=_pchProdCurTab();   // 基準不前進，只確保本機那份基準跟這份清單是一對（見 _pchProdTab）
+  if(!_pchProdWriteLs(arr, tab.enc) && typeof showToast==='function') showToast('這台電腦的儲存空間滿了，剛剛的商品主檔修改沒有存進這台，關掉分頁就會不見。請先按「☁ 同步雲端」。','error',8000);
+  _pchProdTab={json:tab.json, enc:tab.enc, raw:_pchProdLs(k)};
   try{ Store._mem=Store._mem||{}; Store._mem[k]=arr; }catch(e){}
   try{ if(Store._profitMem) Store._profitMem[k]=arr; }catch(e){}
   try{ _markPending(k); }catch(e){}
@@ -39049,11 +39051,217 @@ window.__pchomeCostRepair=async function(opts){
     return out;
   }catch(e){ out.why=(e&&e.message)||String(e); console.error('[__pchomeCostRepair] 停止：',out.why); return out; }
 };
+/* ═══ PCH-PROD-MERGE-PURE-BEGIN（#608 PChome 商品主檔逐欄三方合併；純函式，scripts/pchome-products-merge.test.cjs 會整段取出來跑）═══ */
+//   base＝上次跟雲端一致時的整份主檔（null＝這台還沒有基準）、local＝這台、cloud＝雲端現值，都是商品陣列、以料號對應。
+//   我沒改的欄位用雲端的、雲端沒改的用我的、兩邊改成一樣不算衝突、改成不同＝衝突（calc 先放我的值，要使用者同意才可以寫）。
+//   兩邊都傳過上架清單（lastSeenExport 都跟 base 不同、兩邊也不同）⇒ 只有清單會更新的欄位整組用較新的那份清單，不算衝突。
+var PCH_PROD_LIST_FIELDS=['規格','毛利率PC','可賣量','缺貨','出貨方式','出貨方式清單','shop','商品狀態','lastSeenExport','匯出時間'];   // 主欄位裡不能手動改的
+var PCH_PROD_SHIP_LIST_FIELDS=['規格','毛利率PC','可賣量','商品狀態','商品編號'];   // 寄倉{} 裡不能手動改的（編輯視窗的商品編號改的是主欄位那一格）
+var PCH_PROD_SHIP_EDIT_FIELDS=['商品名','供貨價','售價'];   // 寄倉{} 裡可以手動改的
+var PCH_PROD_DEL_MAX=20;    // 一次同步最多從雲端刪幾個商品，超過就停
+var PCH_PROD_SHOW_MAX=20;   // 預覽／訊息最多列幾個
+function pchProdCanon(v){   // 比內容用：欄位順序不影響，null／undefined 的欄位＝沒有這欄
+  if(v===undefined||v===null) return 'null';
+  if(Array.isArray(v)) return '['+v.map(pchProdCanon).join(',')+']';
+  if(typeof v==='object') return '{'+Object.keys(v).filter(function(k){ return v[k]!==undefined&&v[k]!==null; }).sort().map(function(k){ return JSON.stringify(k)+':'+pchProdCanon(v[k]); }).join(',')+'}';
+  return JSON.stringify(v);
+}
+function pchProdEq(a,b){ return a===b||pchProdCanon(a)===pchProdCanon(b); }
+function pchProdIndex(list){   // → {map, order, bad:[說明]}；料號空白或重複都列進 bad，不可以默默丟掉
+  var map=Object.create(null), order=[], bad=[], at=Object.create(null);
+  (list||[]).forEach(function(p,i){ var code=String((p&&p.料號)==null?'':p.料號).trim();
+    if(!code){ bad.push('第 '+(i+1)+' 筆：料號空白（'+String((p&&p.商品名)||'沒有商品名')+'）'); return; }
+    if(map[code]){ bad.push(code+'：重複（第 '+at[code]+'、'+(i+1)+' 筆）'); return; }
+    map[code]=p; at[code]=i+1; order.push(code); });
+  return {map:map, order:order, bad:bad};
+}
+function pchProdMergeRec(b, l, c, noBase){   // 同一個商品 → {rec, conf:[{field,mine,cloud}], mine:[{field,from,to}]}
+  var B=b||{}, out={}, conf=[], mine=[];
+  var has=function(v){ return v!==undefined&&v!==null; };
+  var lt=String(l.lastSeenExport||''), ct=String(c.lastSeenExport||''), bt=String(B.lastSeenExport||'');
+  var newer=(!noBase&&lt&&ct&&lt!==ct&&lt!==bt&&ct!==bt)?(lt>ct?'l':'c'):'';
+  var pick=function(name, bv, lv, cv, listOnly){
+    if(pchProdEq(lv,cv)) return cv;
+    if(noBase){ if(!has(lv)) return cv; conf.push({field:name, mine:lv, cloud:cv}); return lv; }   // 沒有基準：不同的先放這台的，雲端才有的欄位保留
+    if(listOnly&&newer){ if(newer==='l'&&!pchProdEq(lv,bv)) mine.push({field:name, from:cv, to:lv}); return newer==='l'?lv:cv; }
+    if(pchProdEq(lv,bv)) return cv;
+    if(!pchProdEq(cv,bv)) conf.push({field:name, mine:lv, cloud:cv}); else mine.push({field:name, from:cv, to:lv});
+    return lv;
+  };
+  var keysOf=function(x,y){ var ks=Object.keys(x); Object.keys(y).forEach(function(k){ if(ks.indexOf(k)<0) ks.push(k); }); return ks; };
+  var ship=function(){
+    var bz=B.寄倉, lz=l.寄倉, cz=c.寄倉;
+    if(lz&&cz&&typeof lz==='object'&&typeof cz==='object'){ var o={}, BZ=bz||{};
+      keysOf(cz,lz).forEach(function(k){ var v=pick('寄倉 '+k, BZ[k], lz[k], cz[k], PCH_PROD_SHIP_LIST_FIELDS.indexOf(k)>=0); if(v!==undefined) o[k]=v; });
+      return o; }
+    if(newer&&!pchProdEq(lz,cz)){   // 兩份清單對「有沒有寄倉」說法不同 → 用較新的清單；較新的已經沒有寄倉、但另一邊手動改過寄倉的價格／名稱 → 衝突
+      var nz=newer==='l'?lz:cz, oz=newer==='l'?cz:lz;
+      if(has(nz)||!bz||!PCH_PROD_SHIP_EDIT_FIELDS.some(function(k){ return !pchProdEq(oz[k],bz[k]); })) return nz;
+      conf.push({field:'寄倉', mine:lz, cloud:cz}); return lz; }
+    return pick('寄倉', bz, lz, cz, false);
+  };
+  keysOf(c,l).forEach(function(k){ var v=(k==='寄倉')?ship():pick(k, B[k], l[k], c[k], PCH_PROD_LIST_FIELDS.indexOf(k)>=0); if(v!==undefined) out[k]=v; });
+  return {rec:out, conf:conf, mine:mine};
+}
+// 整份：{problem, noBase, list, same(合併結果＝雲端，不用寫), changes:[{code,name,kind:'edit'|'add'|'del',fields}], conflicts:[{code,name,field,mine,cloud,sig}],
+//        kept(同事改過、會保留的商品數), dels:[料號], onlyLocal, onlyCloud, diff:[料號]（沒有基準時用）}
+function pchProdPlan(base, local, cloud){
+  var out={problem:'', noBase:!Array.isArray(base), list:[], same:false, changes:[], conflicts:[], kept:0, dels:[], onlyLocal:[], onlyCloud:[], diff:[]};
+  if(!Array.isArray(cloud)){ out.problem='讀到的雲端商品主檔格式不對，這次不推，資料還在這台。請通知 Keani。'; return out; }
+  if(!Array.isArray(local)||(!local.length&&cloud.length)){ out.problem='這台沒有商品主檔、雲端有 '+cloud.length+' 個商品，這次不推（免得把雲端清空）。請通知 Keani。'; return out; }
+  if(!cloud.length&&local.length){ out.problem='雲端的商品主檔是空的（這台有 '+local.length+' 個商品），不正常，這次不推，資料還在這台。請通知 Keani。'; return out; }
+  var L=pchProdIndex(local), C=pchProdIndex(cloud), B=out.noBase?null:pchProdIndex(base);
+  if(L.bad.length||C.bad.length){
+    var show=function(t,a){ return a.length?(t+' '+a.length+' 筆：'+a.slice(0,PCH_PROD_SHOW_MAX).join('、')+(a.length>PCH_PROD_SHOW_MAX?'，還有 '+(a.length-PCH_PROD_SHOW_MAX)+' 筆':'')+'。'):''; };
+    out.problem='商品主檔有空白或重複的料號，這次不推，資料還在這台。'+show('這台',L.bad)+show('雲端',C.bad)+'請通知 Keani。'; return out; }
+  if(B&&B.bad.length){ B=null; out.noBase=true; }
+  var nameOf=function(p){ return String((p&&p.商品名)||''); };
+  var addConf=function(code,name,x){ out.conflicts.push({code:code, name:name, field:x.field, mine:x.mine, cloud:x.cloud, sig:JSON.stringify([code,x.field,pchProdCanon(x.mine),pchProdCanon(x.cloud)])}); };
+  C.order.forEach(function(code){ var c=C.map[code], l=L.map[code], b=B?B.map[code]:undefined;
+    if(l){
+      if(pchProdEq(l,c)){ out.list.push(c); return; }
+      var r=pchProdMergeRec(b,l,c,!B);
+      if(B&&!r.conf.length&&!pchProdEq(c,b)) out.kept++;
+      r.conf.forEach(function(x){ addConf(code,nameOf(l),x); });
+      if(!B) out.diff.push(code);
+      if(r.mine.length) out.changes.push({code:code, name:nameOf(l), kind:'edit', fields:r.mine});
+      out.list.push(r.rec); return; }
+    if(!b){ out.list.push(c); if(B) out.kept++; else out.onlyCloud.push(code); return; }   // 雲端才有：同事新增的（沒有基準時也一律保留）
+    out.dels.push(code);
+    if(pchProdEq(c,b)) out.changes.push({code:code, name:nameOf(c), kind:'del', fields:[]});
+    else addConf(code,nameOf(c),{field:'整個商品', mine:'已刪除', cloud:c});
+  });
+  L.order.forEach(function(code){ if(C.map[code]) return; var l=L.map[code], b=B?B.map[code]:undefined;
+    if(!B) out.onlyLocal.push(code);
+    if(!b){ out.list.push(l); out.changes.push({code:code, name:nameOf(l), kind:'add', fields:[]}); return; }
+    if(pchProdEq(l,b)) return;   // 同事刪掉、我沒改 → 不加回去
+    addConf(code,nameOf(l),{field:'整個商品', mine:l, cloud:'已刪除'}); out.list.push(l);
+  });
+  out.same=!out.conflicts.length&&!(out.noBase&&(out.diff.length||out.onlyCloud.length))&&pchProdCanon(out.list)===pchProdCanon(cloud);
+  if(out.dels.length>PCH_PROD_DEL_MAX) out.problem='這次會從雲端刪掉 '+out.dels.length+' 個商品，超過 '+PCH_PROD_DEL_MAX+' 個，已停止同步，雲端沒有改。料號：'+out.dels.slice(0,PCH_PROD_SHOW_MAX).join('、')+(out.dels.length>PCH_PROD_SHOW_MAX?'，還有 '+(out.dels.length-PCH_PROD_SHOW_MAX)+' 個':'')+'。請通知 Keani。';
+  return out;
+}
+var PCH_PROD_FIELD_LABEL={cost:'成本', shippingPackaging:'運費＋包材', 商品編號:'商品編號', 毛利率PC:'毛利率', 出貨方式清單:'出貨方式', shop:'賣場', lastSeenExport:'上架清單版本', 匯出時間:'舊匯出時間', source:'來源', sku:'sku', origin:'origin'};
+function pchProdFieldLabel(f){ var m=/^寄倉 (.+)$/.exec(f); return m?('寄倉'+(PCH_PROD_FIELD_LABEL[m[1]]||m[1])):(PCH_PROD_FIELD_LABEL[f]||f); }
+function pchProdVal(v){ if(v===undefined||v===null||v==='') return '空白'; if(Array.isArray(v)) return v.join('、')||'空白'; if(typeof v==='object') return '有資料'; return String(v); }
+// 預覽要顯示的文字（不含 HTML）：{kind:'ok'|'conflict'|'nobase', head, sub, lines:[{item,desc}], more}
+function pchProdPreviewText(plan){
+  var cut=function(a){ return {lines:a.slice(0,PCH_PROD_SHOW_MAX), more:Math.max(0,a.length-PCH_PROD_SHOW_MAX)}; };
+  var group=function(xs){ var by=Object.create(null), o=[]; xs.forEach(function(x){ if(!by[x.code]){ by[x.code]={item:x.code, name:x.name, p:[]}; o.push(by[x.code]); } by[x.code].p.push(pchProdFieldLabel(x.field)+'：這台 '+pchProdVal(x.mine)+'｜雲端 '+pchProdVal(x.cloud)); });
+    return o.map(function(g){ return {item:g.item, desc:(g.name?g.name+'　':'')+g.p.join('；')}; }); };
+  var c;
+  if(plan.noBase){
+    var a=group(plan.conflicts), seen=Object.create(null); a.forEach(function(x){ seen[x.item]=1; });
+    plan.diff.forEach(function(k){ if(!seen[k]) a.push({item:k, desc:'雲端多了幾個欄位，會保留雲端的'}); });
+    plan.onlyLocal.forEach(function(k){ a.push({item:k, desc:'這台獨有'}); }); plan.onlyCloud.forEach(function(k){ a.push({item:k, desc:'雲端獨有，會保留'}); });
+    c=cut(a);
+    return {kind:'nobase', head:'⚠ 這台第一次用新的同步方式，分不出哪些是你改的，預設不推', sub:'這台獨有 '+plan.onlyLocal.length+' 個、雲端獨有 '+plan.onlyCloud.length+' 個、內容不同 '+plan.diff.length+' 個。勾選＝內容不同的用這台的，雲端獨有的會保留。', lines:c.lines, more:c.more}; }
+  var keep=plan.kept?('同事改過的 '+plan.kept+' 個商品會保留。'):'';
+  if(plan.conflicts.length){
+    var g=group(plan.conflicts), other=plan.changes.filter(function(x){ return !g.some(function(y){ return y.item===x.code; }); }).length; c=cut(g);
+    return {kind:'conflict', head:'⚠ 有 '+g.length+' 個商品，你和同事改到同一格，預設不推', sub:'勾選＝這幾格用這台的值，其他照常合併。'+(other?'你另外改了 '+other+' 個商品。':'')+keep, lines:c.lines, more:c.more}; }
+  c=cut(plan.changes.map(function(x){ return {item:x.code, desc:(x.name?x.name+'　':'')+(x.kind==='add'?'新增':x.kind==='del'?'刪除':x.fields.map(function(f){ return pchProdFieldLabel(f.field)+' '+pchProdVal(f.from)+' → '+pchProdVal(f.to); }).join('；'))}; }));
+  return {kind:'ok', head:'你改了 '+plan.changes.length+' 個商品', sub:'只推你改過的欄位。'+keep, lines:c.lines, more:c.more};
+}
+/* ═══ PCH-PROD-MERGE-PURE-END ═══ */
+// ── 商品主檔的「基準」：上次跟雲端一致時的整份主檔（LZ1，本機 ec_pchome_products_base；不上雲、不進待同步）──
+//   🔴 基準只在兩種時候前進：收下雲端版、推送讀回確認之後。這台有待推時絕不前進（不然會分不出哪些是我改的）。
+//   🔴 基準一律存字串（獨立複本）：pchomeLoadProducts 回的是記憶體裡同一個陣列，編輯會直接改到裡面的商品，共用物件就看不出改了什麼。
+//   每個分頁各自記著「跟自己這份清單配對」的基準（_pchProdTab）：別的分頁推完、本機那份基準前進了，這個舊分頁不可以拿新基準來比（舊值會被當成我改的）。
+//   raw＝這個分頁最後一次看到／寫下的本機主檔原文；跟現在的 localStorage 不同＝別的分頁存過，不可以替它清待推或蓋掉它。
+var PCH_PROD_BASE_KEY='ec_pchome_products_base';
+var _pchProdTab=null;          // {json, enc, raw}；null＝記憶體還沒有主檔（讀寫都直接看 localStorage）
+var _pchProdApproved=null;     // 預覽裡同意用這台的衝突（sig）；pchomeConfirmSync 設、pchomeSyncProducts 用一次就清
+var _pchProdPushClean=false;   // 最近一次推完，這台是不是沒有剩下沒推的修改（syncToCloud 依它決定要不要清待推）
+function _pchProdLs(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+function _pchProdInMem(){ try{ return !!((Store._profitMem&&Store._profitMem['ec_pchome_products'])||(Store._mem&&Store._mem['ec_pchome_products'])); }catch(e){ return false; } }
+function _pchProdCurTab(){ if(_pchProdTab) return _pchProdTab;
+  if(_pchProdInMem()) return {json:null, enc:null, raw:_pchProdLs('ec_pchome_products')};   // 記憶體那份不是從這裡進來的，配不上基準 → 當作沒有
+  var enc=_pchProdLs(PCH_PROD_BASE_KEY), u=_lz1Unwrap(enc); return {json:(u.kind==='lz'?u.json:null), enc:(u.kind==='lz'?enc:null), raw:_pchProdLs('ec_pchome_products')}; }
+function _pchProdBaseList(){ var j=_pchProdCurTab().json; if(!j) return null; try{ var a=JSON.parse(j); return Array.isArray(a)?a:null; }catch(e){ return null; } }
+function _pchProdForeign(){ return !!_pchProdTab && _pchProdLs('ec_pchome_products')!==_pchProdTab.raw; }
+// 主檔＋配對的基準一起寫本機。先拿掉對不上的舊基準、再寫主檔、最後才寫基準：中途失敗最多變成「沒有基準」，不會配錯。
+//   主檔寫不進去 ⇒ 回 false，本機維持原本那一對。
+function _pchProdWriteLs(arr, enc){
+  var old=_pchProdLs(PCH_PROD_BASE_KEY), json=JSON.stringify(arr);
+  try{ if(old!==null&&old!==enc) localStorage.removeItem(PCH_PROD_BASE_KEY); }catch(e){}
+  try{ localStorage.setItem('ec_pchome_products', json); }
+  catch(e){ try{ if(old!==null&&old!==enc) localStorage.setItem(PCH_PROD_BASE_KEY, old); }catch(e2){} return false; }
+  if(enc&&old!==enc){ try{ localStorage.setItem(PCH_PROD_BASE_KEY, enc); }catch(e){ console.warn('[pchome products] 基準寫不進本機（空間不足），下次會當作沒有基準'); } }
+  return true;
+}
+// 採用一份跟雲端一致的主檔（收下雲端版／推完確認／放棄本機修改）：記憶體、本機、基準一起更新。keepLs＝別的分頁有還沒推的修改，本機那份不要動。
+function _pchProdAdopt(arr, keepLs){
+  var json=JSON.stringify(arr), old=_pchProdCurTab(), enc=(old.json===json&&old.enc)?old.enc:_lz1Encode(json), raw=old.raw;
+  try{ Store._profitMem=Store._profitMem||{}; Store._profitMem['ec_pchome_products']=arr; }catch(e){}
+  try{ Store._mem=Store._mem||{}; Store._mem['ec_pchome_products']=arr; }catch(e){}
+  if(!keepLs){ if(!_pchProdWriteLs(arr, enc)) console.warn('[pchome products] 主檔寫不進本機（空間不足），這個分頁照常用記憶體那份'); raw=_pchProdLs('ec_pchome_products'); }
+  _pchProdTab={json:json, enc:enc, raw:raw};
+}
+// 讀雲端現值；讀不到、只拿到快取、格式不對一律丟錯（不可以當成雲端沒有）
+async function _pchProdReadCloud(){
+  var s=null; try{ s=await window.__cloudPchomeProducts.getDoc(); }catch(e){ console.error('[pchome products] 讀雲端失敗：',e); }
+  if(!s||(s.metadata&&s.metadata.fromCache)) throw new Error('讀不到雲端的商品主檔（可能是網路不穩），這次沒有推，資料還在這台。');
+  var list=(s.exists&&s.exists())?(s.data()||{}).list:null;
+  if(!Array.isArray(list)) throw new Error('讀到的雲端商品主檔格式不對，這次沒有推，資料還在這台。請通知 Keani。');
+  return list;
+}
+// 合併結果已經跟雲端一樣時的收尾：採用合併結果、清掉待推。回 false＝別的分頁還有沒推的修改（本機與待推都不動）。
+function _pchProdSettle(list){
+  var foreign=_pchProdForeign(); _pchProdAdopt(list, foreign); if(foreign) return false;
+  try{ pchomeDirtyDel('ec_pchome_products'); }catch(e){} try{ _pendingSyncKeys.delete('ec_pchome_products'); }catch(e){}
+  return true;
+}
+var PCH_PROD_FOREIGN_MSG='另一個分頁有還沒同步的商品主檔修改。請到那個分頁按「☁ 同步雲端」，或重新整理這個分頁再同步。';
+// 逐欄合併推送（#608）：讀雲端 → 三方合併 → 寫入前再讀一次（變了就重算一次，再變就停）→ 寫 list → 讀回比對 → 寫回本機與基準。
+//   雲端形狀不變（仍是 list 整份陣列）；任何一步不對就丟錯（syncToCloud 列為失敗、待推留著、本機不動）。
 async function pchomeSyncProducts(){
+  var approved=_pchProdApproved||new Set(); _pchProdApproved=null; _pchProdPushClean=false;
   if(!window.__cloudPchomeProducts) throw new Error('PChome 商品主檔雲端層未就緒');
-  var arr=pchomeLoadProducts()||[];
-  await window.__cloudPchomeProducts.setField('list', momoFsSanitizeDeep(arr));   // 整份覆蓋（同搬出前）；雲端較新的保護在同步預覽（pchomeOpenSyncPreview）
+  var local=JSON.parse(JSON.stringify(pchomeLoadProducts()||[])), start=pchProdCanon(local), base=_pchProdBaseList(), foreign=_pchProdForeign(), rawAt=_pchProdLs('ec_pchome_products');
+  var cloud=await _pchProdReadCloud(), plan=null, payload=null;
+  for(var i=0;;i++){
+    plan=pchProdPlan(base, local, cloud);
+    if(plan.problem) throw new Error(plan.problem);
+    var fresh=plan.conflicts.filter(function(x){ return !approved.has(x.sig); });
+    if(fresh.length) throw new Error('雲端的商品主檔有 '+fresh.length+' 格跟這台改的不同、還沒有確認過（例：'+fresh[0].code+' '+pchProdFieldLabel(fresh[0].field)+'），這次沒有推，資料還在這台。請再按一次「☁ 同步雲端」看預覽。');
+    payload=momoFsSanitizeDeep(plan.list);
+    if(pchProdCanon(payload)===pchProdCanon(cloud)){ payload=null; break; }   // 合併完就是雲端那份，不用寫
+    var again=await _pchProdReadCloud();
+    if(pchProdCanon(again)===pchProdCanon(cloud)) break;
+    if(i>=1) throw new Error('同事正在更新商品主檔，這次沒有推，資料還在這台。請稍後再按一次「☁ 同步雲端」。');
+    cloud=again;
+  }
+  if(payload){
+    await window.__cloudPchomeProducts.setField('list', payload);
+    var back=null; try{ back=await _pchProdReadCloud(); }catch(e){}
+    if(!back||pchomeOrdersCanon(back)!==pchomeOrdersCanon(payload)) throw new Error('PChome 商品主檔寫入未確認（讀回的內容跟寫出去的不一樣），待同步保留，資料還在這台。請再按一次「☁ 同步雲端」。');
+  }
+  var merged=payload||cloud;
+  if(pchProdCanon(pchomeLoadProducts()||[])!==start){ console.warn('[pchome products] 推送期間這台又改過 → 不寫回本機，待同步保留'); return 0; }   // 基準也不前進：下次用舊基準照樣算得出來
+  var keep=foreign||_pchProdLs('ec_pchome_products')!==rawAt;   // 別的分頁存過 → 只更新這個分頁，本機那份與待推留給它
+  _pchProdAdopt(merged, keep); _pchProdPushClean=!keep;
   return 0;
+}
+// 「放棄這台的修改，改用雲端版」：只處理商品主檔、不寫雲端。先確認 → 下載備份 → 重新讀雲端；讀到的東西不對就不動本機。
+async function pchomeProdDiscard(shop){
+  if(_roSyncBlocked('pchomeProdDiscard')) return;
+  var say=function(t,k){ if(typeof showToast==='function') showToast(t,k||'error',7000); };
+  if(!confirm('放棄這台的商品主檔修改，改用雲端版？\n\n這台還沒同步的商品主檔修改會不見（會先下載一份備份檔）。\n訂單、優化紀錄、歷程、對帳資料不受影響，雲端也不會變。')) return;
+  var raw=_pchProdLs('ec_pchome_products'), local=pchomeLoadProducts()||[];
+  try{ var d=new Date(), p2=function(n){ return String(n).padStart(2,'0'); }, a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify({kind:'pchome-products-backup', savedAt:d.toISOString(), list:local, base:_pchProdBaseList()})],{type:'application/json'}));
+    a.download='PChome商品主檔_本機備份_'+d.getFullYear()+p2(d.getMonth()+1)+p2(d.getDate())+'-'+p2(d.getHours())+p2(d.getMinutes())+'.json';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ try{ URL.revokeObjectURL(a.href); }catch(e){} },1000);
+  }catch(e){ say('備份檔下載不了，沒有改任何資料。'); return; }
+  var list; try{ list=await _pchProdReadCloud(); }catch(e){ say('讀不到雲端的商品主檔，沒有改任何資料，這台的修改還在。'); return; }
+  if(!list.length){ say('雲端的商品主檔是空的，沒有改任何資料，這台的修改還在。請通知 Keani。'); return; }
+  if(_pchProdLs('ec_pchome_products')!==raw){ say('剛剛又有人在這台改了商品主檔，沒有改任何資料，請再按一次。'); return; }
+  _pchProdAdopt(list, false);
+  try{ pchomeDirtyDel('ec_pchome_products'); }catch(e){} try{ _pendingSyncKeys.delete('ec_pchome_products'); }catch(e){}
+  pchomeCloseSyncPreview(); pchomeRenderShop(shop);
+  try{ PCHOME_OV_SHOPS.forEach(function(s){ pchomeRefreshSyncBtn(s); }); }catch(e){}
+  say('已改用雲端版的商品主檔（'+list.length+' 個商品），備份檔已下載。','success');
 }
 async function pchomeSyncRecon(){
   if(!window.__cloudPchomeRecon) throw new Error('PChome 對帳資料雲端層未就緒');
@@ -39071,10 +39279,8 @@ window.__pchomeApplyCloudProducts=function(docData){
     if(arr.length===0 && localArr.length>0) return;   // 雲端空、本機有 → 保住本機
     if(pchomeDirtyGet().indexOf('ec_pchome_products')>=0) return;   // 本機未推 → 不覆蓋
     var prev=null; try{ prev=(Store._profitMem&&Store._profitMem['ec_pchome_products'])||null; }catch(e){}
-    if(prev && JSON.stringify(prev)===JSON.stringify(arr)) return;   // 無變化 → 不動不重繪
-    try{ Store._profitMem=Store._profitMem||{}; Store._profitMem['ec_pchome_products']=arr; }catch(e){}
-    try{ Store._mem=Store._mem||{}; Store._mem['ec_pchome_products']=arr; }catch(e){}
-    try{ localStorage.setItem('ec_pchome_products', JSON.stringify(arr)); }catch(e){}
+    if(prev && _pchProdTab && _pchProdTab.json && JSON.stringify(prev)===JSON.stringify(arr)) return;   // 無變化（而且已經有基準）→ 不動不重繪
+    _pchProdAdopt(arr, false);   // 記憶體、本機、基準一起換成雲端版（#608）
     pchomeApplyCloudRerender();
   }catch(e){ console.error('[pchome products] 套用雲端失敗：',e); }
 };
@@ -39686,7 +39892,7 @@ async function pchomeOpenSyncPreview(shop){
   var cloudRecon={}, cloudProds=[];
   try{
     if(keys.indexOf('ec_pchome_recon')>=0){ var _rs=await window.__cloudPchomeRecon.getDoc(); cloudRecon=(_rs&&_rs.exists&&_rs.exists())?((_rs.data()||{}).data||{}):{}; }
-    if(keys.indexOf('ec_pchome_products')>=0){ var _ps=await window.__cloudPchomeProducts.getDoc(); cloudProds=(_ps&&_ps.exists&&_ps.exists())?((_ps.data()||{}).list||[]):[]; }
+    if(keys.indexOf('ec_pchome_products')>=0){ _pchProdApproved=null; cloudProds=await _pchProdReadCloud(); }
   }
   catch(e){ if(typeof showToast==='function') showToast('讀取雲端失敗，請稍後再試','error'); return; }
   var items=[];
@@ -39700,14 +39906,13 @@ async function pchomeOpenSyncPreview(shop){
     items.push({key:'ec_pchome_recon', kind:'PChome對帳', name:'對帳資料', localCount:pchomeReconTotalRows(recon), cloudCount:(hasCloud?pchomeReconTotalRows(cr):0), status:status, conflict:cf.conflict, conflictReasons:cf.reasons, diffSamples:samples, diffSummary:samples.length+' 個帳務月'});
   }
   if(keys.indexOf('ec_pchome_products')>=0){
-    var cp=cloudProds; var hasCP=Array.isArray(cp)&&cp.length>0;
-    var st2=!hasCP?'new':(JSON.stringify(prods)===JSON.stringify(cp)?'same':'diff');
-    // 商品主檔衝突判準＝與對帳同一套（檔名匯出時間；cloud>local 或任一缺→衝突、拿不準預設不勾）。數量比對只當輔助資訊、不當判準（下架汰換數量本就會變少）。
-    var lpt=String(((prods||[])[0]||{}).匯出時間||''), cpt=String((hasCP?(cp[0]||{}).匯出時間:'')||'');
-    var pconflict=(st2==='diff') && (!lpt || !cpt || cpt>lpt);
-    var preasons=pconflict?[(!lpt&&!cpt?'兩邊都無匯出時間':(!lpt?'本機無匯出時間':(!cpt?'雲端無匯出時間（加此欄前推的舊資料）':'雲端較新（'+cpt+' > 本機 '+lpt+'）')))+'→拿不準當衝突'] : [];
-    var psamples=[{item:'料號數', desc:'本機 '+((prods||[]).length)+' 料號（匯出 '+(lpt||'未知')+'）｜雲端 '+(hasCP?cp.length+' 料號（匯出 '+(cpt||'未知')+'）':'（無）')}];
-    items.push({key:'ec_pchome_products', kind:'PChome商品主檔', name:'商品主檔', localCount:(prods||[]).length, cloudCount:(hasCP?cp.length:0), status:st2, conflict:pconflict, conflictReasons:preasons, diffSamples:psamples, diffSummary:'料號數比對'});
+    // #608：逐欄三方合併（pchProdPlan）。沒有衝突＝預設勾；有衝突或還沒有基準＝標紅不勾、列出商品；合併完跟雲端一樣＝不用推，直接收尾。
+    var plan=pchProdPlan(_pchProdBaseList(), prods, cloudProds), foreign=_pchProdForeign();
+    if(!plan.problem&&plan.same&&foreign) plan.problem=PCH_PROD_FOREIGN_MSG;
+    if(!plan.problem&&plan.same){ _pchProdSettle(cloudProds);
+      if(keys.length===1){ if(typeof showToast==='function') showToast('商品主檔跟雲端一樣，不需要同步','info'); pchomeRenderShop(shop); return; } }
+    else items.push({key:'ec_pchome_products', kind:'PChome商品主檔', name:'商品主檔', localCount:(prods||[]).length, cloudCount:cloudProds.length, status:'diff', prod:plan, prodText:plan.problem?null:pchProdPreviewText(plan),
+      conflict:!plan.problem&&(plan.noBase||plan.conflicts.length>0), blocked:!!plan.problem, conflictReasons:[]});
   }
   if(keys.indexOf('ec_pchome_orders')>=0){
     // 訂單明細：獨立 doc app/pchome_orders（非 app/profit）→ 讀自己的雲端；read-merge-write（upsert、不覆蓋不刪雲端）→ merge:true，無「整包覆蓋」風險。
@@ -39740,13 +39945,20 @@ async function pchomeOpenSyncPreview(shop){
   }
   pchomeRenderSyncPreviewModal(shop, items);
 }
+var _pchProdModalPlan=null;   // 目前預覽視窗裡商品主檔的合併計畫（確認時記下使用者同意了哪些衝突）
 function pchomeRenderSyncPreviewModal(shop, items){
   var esc=function(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); };
   var ov=document.getElementById('pchome-sync-ov'); if(!ov){ ov=document.createElement('div'); ov.id='pchome-sync-ov'; document.body.appendChild(ov); }
   ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px';
   ov.onclick=function(e){ if(e.target===ov) pchomeCloseSyncPreview(); };
   var typeColor={'PChome對帳':'#E60012','PChome商品主檔':'#5b5fcf'};
+  var prodCell=function(it){ if(it.blocked) return '<div class="pch-pm-warn">⚠ 商品主檔這次不能同步</div><div class="pch-pm-sub">'+esc(it.prod.problem)+'</div>';
+    var t=it.prodText, red=(t.kind!=='ok');
+    return '<div class="'+(red?'pch-pm-warn':'pch-pm-ok')+'">'+esc(t.head)+'</div><div class="pch-pm-sub">'+esc(t.sub)+'</div>'
+      +'<details class="mm-sync-diff"'+(red?' open':'')+'><summary>'+(t.lines.length+t.more)+' 個商品 · 展開比對</summary>'+t.lines.map(function(s){ return '<div class="pch-pm-row">· <b>'+esc(s.item)+'</b>：'+esc(s.desc)+'</div>'; }).join('')+(t.more?'<div class="pch-pm-row">還有 '+t.more+' 個</div>':'')+'</details>'
+      +(red?'<button class="pch-pm-discard" onclick="pchomeProdDiscard(\''+shop+'\')">放棄這台的修改，改用雲端版</button>':''); };
   var statusCell=function(it){
+    if(it.prod) return prodCell(it);
     if(it.conflict) return '<span style="color:#dc2626;font-weight:700" title="'+esc((it.conflictReasons||[]).join('；')||'雲端較新或無法確認新舊')+'">⚠ 雲端較新／拿不準，預設不推</span>';
     if(it.status==='new') return '<span style="color:#10b981;font-weight:600">新增</span>';
     if(it.status==='same') return '<span style="color:#9ca3af">無變更</span>';
@@ -39756,18 +39968,19 @@ function pchomeRenderSyncPreviewModal(shop, items){
   var diffHtml=function(it){ if(!it.diffSamples||!it.diffSamples.length) return '';
     var ss=it.diffSamples.map(function(s){ return '<div class="mm-sync-diff-row">· <b>'+esc(s.item)+'</b>：'+esc(s.desc)+'</div>'; }).join('');
     return '<details class="mm-sync-diff"><summary>'+(it.diffSummary||(it.diffSamples.length+' 項'))+' · 展開比對</summary>'+ss+'</details>'; };
-  var rowHtml=function(it,checked){ return '<tr style="border-top:1px solid #f3f4f6'+(it.conflict?';background:#fef2f2':'')+'">'
-    +'<td style="padding:6px 4px;text-align:center"><input type="checkbox" class="pchome-sync-chk" data-key="'+esc(it.key)+'"'+(it.conflict?' data-conflict="1"':'')+(checked?' checked':'')+' onchange="pchomeSyncUpdateCount()"></td>'
+  var rowHtml=function(it,checked){ return '<tr style="border-top:1px solid #f3f4f6'+((it.conflict||it.blocked)?';background:#fef2f2':'')+'">'
+    +'<td style="padding:6px 4px;text-align:center"><input type="checkbox" class="pchome-sync-chk" data-key="'+esc(it.key)+'"'+(it.blocked?' disabled':'')+(it.conflict?' data-conflict="1"':'')+(checked?' checked':'')+' onchange="pchomeSyncUpdateCount()"></td>'
     +'<td style="padding:6px 8px" title="'+esc(it.key)+'">'+esc(it.name)+'</td>'
     +'<td style="padding:6px 8px;color:'+(typeColor[it.kind]||'#6b7280')+';font-weight:600;white-space:nowrap">'+esc(it.kind)+'</td>'
     +'<td style="padding:6px 8px;text-align:right;font-variant-numeric:tabular-nums">'+it.localCount+'</td>'
     +'<td style="padding:6px 8px;text-align:right;font-variant-numeric:tabular-nums">'+it.cloudCount+'</td>'
-    +'<td style="padding:6px 8px">'+statusCell(it)+((it.status==='diff'||it.conflict)?diffHtml(it):'')+'</td></tr>'; };
+    +'<td'+(it.prod?' class="pch-pm-cell"':'')+' style="padding:6px 8px">'+statusCell(it)+((it.status==='diff'||it.conflict)?diffHtml(it):'')+'</td></tr>'; };
   var changed=items.filter(function(it){return it.status!=='same';}), unchanged=items.filter(function(it){return it.status==='same';});
-  var anyConflict=items.some(function(it){return it.conflict;});
-  var thead='<thead><tr style="text-align:left;color:#6b7280;font-weight:600"><th style="padding:6px 4px;text-align:center"><input type="checkbox" id="pchome-sync-all"'+(anyConflict?'':' checked')+' onchange="pchomeSyncToggleAll(this.checked)"></th><th style="padding:6px 8px">資料</th><th style="padding:6px 8px">類型</th><th style="padding:6px 8px;text-align:right">本機</th><th style="padding:6px 8px;text-align:right">雲端</th><th style="padding:6px 8px">狀態 / 差異</th></tr></thead>';
+  _pchProdModalPlan=(items.filter(function(it){ return it.prod; })[0]||{}).prod||null;
+  var anyConflict=items.some(function(it){return it.conflict&&!it.prod;}), anyOff=items.some(function(it){return it.conflict||it.blocked;}), prodIt=items.some(function(it){return !!it.prod;}), reconIt=items.some(function(it){return it.key==='ec_pchome_recon';});
+  var thead='<thead><tr style="text-align:left;color:#6b7280;font-weight:600"><th style="padding:6px 4px;text-align:center"><input type="checkbox" id="pchome-sync-all"'+(anyOff?'':' checked')+' onchange="pchomeSyncToggleAll(this.checked)"></th><th style="padding:6px 8px">資料</th><th style="padding:6px 8px">類型</th><th style="padding:6px 8px;text-align:right">本機</th><th style="padding:6px 8px;text-align:right">雲端</th><th style="padding:6px 8px">狀態 / 差異</th></tr></thead>';
   var mainHtml=changed.length
-    ? '<table style="width:100%;border-collapse:collapse;font-size:12px">'+thead+'<tbody id="pchome-sync-main-body">'+changed.map(function(it){return rowHtml(it,!it.conflict);}).join('')+'</tbody></table>'
+    ? '<table style="width:100%;border-collapse:collapse;font-size:12px">'+thead+'<tbody id="pchome-sync-main-body">'+changed.map(function(it){return rowHtml(it,!it.conflict&&!it.blocked);}).join('')+'</tbody></table>'
     : '<div style="padding:18px;text-align:center;color:#9ca3af;font-size:13px">目前沒有需要同步的項目'+(unchanged.length?'（另有 '+unchanged.length+' 項無變更）':'')+'</div>';
   var unchangedHtml=unchanged.length
     ? '<details class="mm-sync-unchanged"><summary>另有 '+unchanged.length+' 項無變更 · 展開（預設不推，可個別勾）</summary><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px"><tbody>'+unchanged.map(function(it){return rowHtml(it,false);}).join('')+'</tbody></table></details>'
@@ -39775,7 +39988,7 @@ function pchomeRenderSyncPreviewModal(shop, items){
   ov.innerHTML='<div style="background:#fff;border-radius:12px;max-width:820px;width:100%;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.25)">'
     +'<div style="padding:16px 20px;border-bottom:1px solid #eef0f2;font-size:15px;font-weight:700">同步預覽 — 勾選要推送到雲端的項目</div>'
     +'<div style="padding:12px 20px;overflow:auto">'
-    +'<div style="font-size:12px;color:#6b7280;margin-bottom:10px;line-height:1.6">只列出<b>有變更</b>（新增／內容不同）的項目，預設全勾；無變更收在下方。對帳資料為<b>整包覆蓋、無版本比對</b>，請確認不會蓋掉同事的更新。<br>⚠ 差異明細顯示的是<b>「本機現值 ｜ 雲端現值」</b>（非「將變成」）；<b>勾選推送＝該筆雲端整包覆蓋成本機的值</b>。</div>'
+    +'<div style="font-size:12px;color:#6b7280;margin-bottom:10px;line-height:1.6">只列出<b>有變更</b>（新增／內容不同）的項目，預設全勾；無變更收在下方。'+(reconIt?'對帳資料為<b>整包覆蓋、無版本比對</b>，請確認不會蓋掉同事的更新。<br>⚠ 差異明細顯示的是<b>「本機現值 ｜ 雲端現值」</b>（非「將變成」）；<b>勾選推送＝該筆雲端整包覆蓋成本機的值</b>。':'')+(prodIt?'<br><b>商品主檔</b>：只推你改過的欄位，同事改的會保留。':'')+'</div>'
     +(anyConflict?'<div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#dc2626;line-height:1.6">🚫 有項目<b>雲端較新或無法確認新舊</b>（可能同事推過較新的匯出）——這些列<b>預設不勾</b>，避免用你的舊資料蓋掉。建議<b>重新整理</b>、或去 PChome 重匯最新一份再推；若確定要覆蓋，需手動勾選並二次確認。</div>':'')
     +mainHtml+unchangedHtml
     +'</div>'
@@ -39785,7 +39998,7 @@ function pchomeRenderSyncPreviewModal(shop, items){
     +'</div></div>';
   try{ pchomeSyncUpdateCount(); }catch(e){}
 }
-function pchomeSyncToggleAll(checked){ document.querySelectorAll('#pchome-sync-main-body .pchome-sync-chk').forEach(function(c){c.checked=checked;}); pchomeSyncUpdateCount(); }
+function pchomeSyncToggleAll(checked){ document.querySelectorAll('#pchome-sync-main-body .pchome-sync-chk').forEach(function(c){ if(!c.disabled) c.checked=checked; }); pchomeSyncUpdateCount(); }
 function pchomeSyncUpdateCount(){
   var n=[].slice.call(document.querySelectorAll('.pchome-sync-chk')).filter(function(c){return c.checked;}).length;
   var btn=document.getElementById('pchome-sync-confirm-btn'); if(btn){ btn.disabled=(n===0); btn.textContent='確認同步'+(n?'（'+n+' 項）':''); btn.style.background=n?'#10b981':'#c7c9e6'; btn.style.cursor=n?'pointer':'default'; }
@@ -39797,6 +40010,12 @@ function pchomeConfirmSync(shop){
   var checkedEls=[].slice.call(document.querySelectorAll('.pchome-sync-chk')).filter(function(c){return c.checked;});
   // 二次攔截：勾了「雲端較新／拿不準」的衝突項 → 原生 confirm 再確認一次（照 momoConfirmSync）
   var conflictKeys=checkedEls.filter(function(c){return c.getAttribute('data-conflict')==='1';}).map(function(c){return c.getAttribute('data-key');});
+  // 商品主檔的衝突另外問（不是整包覆蓋），同意的那幾格記下來給 pchomeSyncProducts
+  var prodRed=conflictKeys.indexOf('ec_pchome_products')>=0, pp=_pchProdModalPlan; conflictKeys=conflictKeys.filter(function(k){ return k!=='ec_pchome_products'; });
+  if(prodRed && !confirm(pp&&pp.noBase
+    ? '商品主檔：內容不同的 '+pp.diff.length+' 個商品會用這台的值，雲端獨有的 '+pp.onlyCloud.length+' 個會保留。\n\n如果同事最近改過這些商品，他的值會被蓋掉。確定要推嗎？'
+    : '商品主檔：你和同事改到同一格的地方會用這台的值，同事在那幾格的修改會被蓋掉，其他照常合併。\n\n確定要推嗎？')) return;
+  _pchProdApproved=(prodRed&&pp)?new Set(pp.conflicts.map(function(x){ return x.sig; })):null;
   if(conflictKeys.length && !confirm('你勾選了 '+conflictKeys.length+' 項「雲端較新／拿不準」的資料：\n'+conflictKeys.join('\n')+'\n\n推送會用你的本機版本整包蓋掉雲端，可能丟失同事較新的匯出。\n\n確定要覆蓋嗎？（建議先去 PChome 重匯最新一份再推）')) return;
   var keys=checkedEls.map(function(c){return c.getAttribute('data-key');});
   pchomeCloseSyncPreview();
@@ -42832,7 +43051,7 @@ function pchomeExportExcel(shop){
   }catch(e){ alert('匯出失敗：'+(e&&e.message||e)); }
 }
 Object.assign(window,{ setPChomeShop, pchomeSetSub, pchomeRenderBatch, pchomeBatchSetMode, pchomeAddOptlog, pchomeAddHistory,
-  pchomeBatchSelect, pchomeBatchSearch, pchomeBatchSetFilter, pchomeBatchToggleDisc, pchomeBatchSplitDrag, pchomeEditRecalc, pchomeEditSupplyChanged, pchomeEditOriginHint, pchomeBatchSubmitEdit, pchomeDeleteProduct, pchomeAddRecalc, pchomeAddSuggestSupply, pchomeAddSupplyChanged, pchomeAddOriginChanged, pchomeBatchSubmitAdd, pchomeListingFile, pchomeCostFile, pchomeConfirmListingMerge, pchomeCancelListingMerge, pchomeReconFile, pchomeReconManualSave, pchomeStatementHtmFile, pchomeOrderPick, pchomeOrderRemove, pchomeOrderGenerate, pchomeOrderApply, pchomeOrderCancel, pchomeSetProfitMonth, pchomeSetViewMode, pchomeSetCalMonth, pchomeProfitSetSort, pchomeOpenSyncPreview, pchomeConfirmSync, pchomeSyncToggleAll, pchomeSyncUpdateCount, pchomeCloseSyncPreview, pchomeExportExcel, parsePChomeReconcile, pchomeParseStatementHtm, pchomeParseListing, pchomeLoadProducts, pchomeProfitCalc, pchomeCalendarCalc, pchomeCalendarMonths,
+  pchomeBatchSelect, pchomeBatchSearch, pchomeBatchSetFilter, pchomeBatchToggleDisc, pchomeBatchSplitDrag, pchomeEditRecalc, pchomeEditSupplyChanged, pchomeEditOriginHint, pchomeBatchSubmitEdit, pchomeDeleteProduct, pchomeAddRecalc, pchomeAddSuggestSupply, pchomeAddSupplyChanged, pchomeAddOriginChanged, pchomeBatchSubmitAdd, pchomeListingFile, pchomeCostFile, pchomeConfirmListingMerge, pchomeCancelListingMerge, pchomeProdDiscard, pchomeReconFile, pchomeReconManualSave, pchomeStatementHtmFile, pchomeOrderPick, pchomeOrderRemove, pchomeOrderGenerate, pchomeOrderApply, pchomeOrderCancel, pchomeSetProfitMonth, pchomeSetViewMode, pchomeSetCalMonth, pchomeProfitSetSort, pchomeOpenSyncPreview, pchomeConfirmSync, pchomeSyncToggleAll, pchomeSyncUpdateCount, pchomeCloseSyncPreview, pchomeExportExcel, parsePChomeReconcile, pchomeParseStatementHtm, pchomeParseListing, pchomeLoadProducts, pchomeProfitCalc, pchomeCalendarCalc, pchomeCalendarMonths,
   pchomeColToggle, pchomeColDragStart, pchomeColDragOver, pchomeColDragEnter, pchomeColDragLeave, pchomeColDrop, pchomeColDragEnd, pchomeColResetOrder, pchomeColShowAll, pchomeOpenColPicker, pchomeColResizeDrag,
   pchomeTagToggle, pchomeNumAdd, pchomeNumRemove, pchomeNumPendingSync, pchomeClearFilters, pchomeToggleDisc, pchomeOpenFilterPanel, pchomeCloseFilterPanel, pchomeOnSearch, pchomeRenderProfitBody,
   pchomeOptlogTypeToggle, pchomeOptlogTimeSet, pchomeOptlogBySet, pchomeOptlogSysToggle,

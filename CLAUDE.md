@@ -525,6 +525,13 @@ ESM 有個致命陷阱必須牢記：
   - **讀回確認**：`pchomeSyncOptlog` 有新的整頁紀錄（雲端原本沒有的 page 紀錄 id，`pchomeOptlogPageNewIds`）時，寫完也讀回確認，不在雲端就丟「寫入未確認」、待同步留著。沒有 page 的資料走原路徑（只有刪除時才讀回）。
   - **批次維護刪除商品**：被刪料號底下的整頁紀錄搬到同頁剩下規格碼最小的料號（`pchomeOptlogPageMovePlan`）：🔴 **換新 id、舊 id 進墓碑**（同步是逐料號依 id 聯集、墓碑是整份濾 id，沿用舊 id 會被濾掉、不記墓碑雲端舊料號那筆會併回來）。整頁都刪光才跟著刪；沒有 page 的紀錄照舊跟著料號刪。只處理目前這個賣場。⚠ 沒重新整理的舊分頁刪掉第一個規格時，整頁紀錄會跟著刪、不會搬。
   - 純函式在 profit.js `PCH-PG-PURE-BEGIN/END`（分組、合計、排序、篩選）與 `PCH-OLPAGE-PURE-BEGIN/END`（整頁紀錄）；node 測試 `scripts/pchome-page-merge.test.cjs`、`scripts/pchome-optlog-page.test.cjs`（`PCHOME_BACKUP_JSON` 指到 v3 備份時用真實資料）。沒有新增雲端物件或寫入方法，本機防寫物件數不變。
+- **PChome 商品主檔同步＝逐商品、逐欄合併**（#608；`app/pchome_products` 欄位 `list`，雲端形狀沒變，沒有新增雲端物件或寫入方法）：
+  - 基準＝上次跟雲端一致的那份，本機 key `ec_pchome_products_base`（LZ1、不上雲，獨立複本，不跟記憶體共用物件）。只推這台跟基準不同的欄位，同事改的保留；同一格兩邊都改＝衝突，預設不推，勾選＝那幾格用這台的。
+  - 兩邊都傳過上架清單 ⇒ 只由清單更新的欄位（`PCH_PROD_LIST_FIELDS`、寄倉內層 `PCH_PROD_SHIP_LIST_FIELDS`）整組用 `lastSeenExport` 較新那份，不算衝突。🔴 新增「只由清單更新」的欄位要加進這兩份清單。
+  - 沒有基準而且內容不同 ⇒ 標紅、預設不推（勾選＝內容不同的用這台的，雲端獨有的保留，不刪雲端）。一次刪超過 20 個、料號空白或重複、另一個分頁有未同步修改 ⇒ 不推。
+  - 推送：讀雲端 → 合併 → 寫前再讀 → `setField` → 讀回比對；全部成立才寫回本機、更新基準、清待推。🔴 存主檔要走 `pchomeSaveProducts`，不可以直接 `setField('list')`。
+  - 純函式在 profit.js `PCH-PROD-MERGE-PURE-BEGIN/END`，node 測試 `scripts/pchome-products-merge.test.cjs`（`PCHOME_BACKUP_DIR` 指到備份資料夾時用真實資料）。對帳資料仍是整份覆蓋。
+  - 回滾＝還原這個 commit；基準 key 留著無害。舊分頁仍是整份覆蓋，部署後要請大家重新整理。
 - 通路健檢（路由 `health`，js/pages/health.js，方案 docs/plan-channel-health.md）——**只讀頁，不存任何資料**；評分標準版本讀 `app/health_rules`（`__cloudHealthRules`）。
   KPI 月結經 profit.js 的唯讀轉接 `window.__healthKpiSnapshot(months)`（口徑＝KPI 頁 `_kpiShopCalc` / `_kpiRealRev` / `_kpiCommonColTotals`）。
   商品層（塊 B：蝦皮廣告效率、蝦皮／MOMO／PChome 商品結構與拖累商品）經 profit.js 的 `__healthLoadProducts(平台)`＋`__healthProductSnapshot(平台, 通路, 月)`，
