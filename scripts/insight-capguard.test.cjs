@@ -66,8 +66,8 @@ const fnBody = (name) => { const i = mk.indexOf(name); if (i < 0) throw new Erro
   const g = s.indexOf("_insDocCapGuard(currentShop, sKey('weeks'), slimWeeks);"), w = s.indexOf("Store.set(sKey('weeks'), slimWeeks);");
   ok(g > 0 && w > g && s.indexOf('已上傳（') > w, '每週銷售：預檢 → 寫 → 才提示已上傳'); }
 { const s = fnBody("const perfInput = document.getElementById('insight-perf-upload');");
-  const g = s.indexOf("_insDocCapGuard(currentShop, sKey('perf'), perfValue);"), w = s.indexOf("Store.set(sKey('perf'), perfValue);");
-  ok(g > 0 && w > g && s.indexOf('已上傳`') > w, '商品表現：預檢 → 寫 → 才提示已上傳'); }
+  const g = s.indexOf('_insDocCapGuardAll(writes);'), w = s.indexOf('writes.forEach(w => Store.set(w.key, w.value));');   // weeks＋perf 一起量、一起寫
+  ok(g > 0 && w > g && s.indexOf('· 商品表現」已上傳（') > w, '商品表現：預檢 → 寫 → 才提示已上傳'); }
 ok((mk.match(/showToast\(_insUploadErrMsg\(err\), 'error'\)/g) || []).length === 3, '三個 catch 都改用 _insUploadErrMsg');
 ok((mk.match(/_insDocCapGuard(All)?\(/g) || []).length === 3 + 3, '預檢只接在這三個入口（3 個呼叫＋2 個定義＋1 個內部呼叫）');
 // 調整紀錄不擋
