@@ -6,7 +6,8 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const mk = fs.readFileSync(path.join(__dirname, '..', 'js/pages/marketing.js'), 'utf8').replace(/\r\n/g, '\n');
 const between = (a, b) => { const i = mk.indexOf(a), j = mk.indexOf(b, i); if (i < 0 || j < 0) throw new Error('找不到 ' + a); if (mk.indexOf(a, i + 1) >= 0) throw new Error('標記重複 ' + a); return mk.slice(i, j + b.length); };
 const pure = between('/* ═══ INS-4W-PURE-BEGIN', '/* ═══ INS-4W-PURE-END ═══ */');
-const P = new Function(pure + '\nreturn { ins4wIsDate, ins4wPeriod, ins4wHasData, ins4wWeeks, ins4wPerfState, ins4wTag, ins4wDataSheet, ins4wAdjRange, ins4wNoteKey, ins4wPeriodText, ins4wByText, ins4wAdjSheet, ins4wFileName };')();
+const wpPure = between('/* ═══ INS-WP-PURE-BEGIN', '/* ═══ INS-WP-PURE-END ═══ */');   // 每週曝光的解開函式（情況測試在 insight-weekly-perf.test.cjs）
+const P = new Function(wpPure + pure + '\nreturn { ins4wIsDate, ins4wPeriod, ins4wHasData, ins4wWeeks, ins4wPerfState, ins4wTag, ins4wDataSheet, ins4wAdjRange, ins4wNoteKey, ins4wPeriodText, ins4wByText, ins4wAdjSheet, ins4wFileName };')();
 let n = 0;
 const eq = (a, b, m) => { assert.deepStrictEqual(a, b, m); n++; };
 const freeze = o => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };
@@ -56,11 +57,11 @@ eq(P.ins4wTag(pr('A', 200), pr('A', 100), 0, 0.01, T), '爆發品、點擊率<3%
 eq(P.ins4wTag(undefined, pr('A', 100), 0, 0.01, T), '', '最新週沒有 → 留空');
 
 // ── 商品表現過舊（台灣日期）──
-const at = s => Date.parse(s + '+08:00'), perfOf = (t, by) => ({ uploadedAt: t, byShopeeId: by || {} });
-eq(P.ins4wPerfState(perfOf(at('2026-12-20T23:59:00')), '2026/12/20'), 'stale', '等於最後一天');
-eq(P.ins4wPerfState(perfOf(at('2026-12-21T00:01:00')), '2026/12/20'), 'ok', '隔天凌晨（UTC 還是前一天）');
-eq(P.ins4wPerfState(perfOf(at('2026-12-14T09:00:00')), '2026/12/20'), 'stale', '早於');
-eq([P.ins4wPerfState(null, '2026/12/20'), P.ins4wPerfState(perfOf(undefined), '2026/12/20')], ['none', 'stale'], '沒有／時間不明');
+const at = s => Date.parse(s + '+08:00'), perfOf = (t, by) => ({ uploadedAt: t, byShopeeId: by || {} }), W = { from: '2026/12/14', last: '2026/12/20' };
+eq(P.ins4wPerfState(perfOf(at('2026-12-20T23:59:00')), W), 'stale', '等於最後一天');
+eq(P.ins4wPerfState(perfOf(at('2026-12-21T00:01:00')), W), 'ok', '隔天凌晨（UTC 還是前一天）');
+eq(P.ins4wPerfState(perfOf(at('2026-12-14T09:00:00')), W), 'stale', '早於');
+eq([P.ins4wPerfState(null, W), P.ins4wPerfState(perfOf(undefined), W)], ['none', 'stale'], '沒有／時間不明');
 
 // ── 分頁一 ──
 { const weeks = freeze([
@@ -70,16 +71,16 @@ eq([P.ins4wPerfState(null, '2026/12/20'), P.ins4wPerfState(perfOf(undefined), '2
   const by = { 1: { impressions: 1000, clicks: 5, ctr: 0.02, convRate: 0 } };
   const fresh = freeze(perfOf(at('2026-12-21T09:00:00'), by)), old = freeze(perfOf(at('2026-12-14T09:00:00'), by));
   const s = P.ins4wDataSheet(P.ins4wWeeks(weeks), master, fresh, T);
-  eq(s.header, ['編號', '名稱', '標籤', '12/14–12/20 營收', '12/14–12/20 淨利', '12/14–12/20 銷量', '12/14–12/20 可用庫存', '12/07–12/13 營收', '12/07–12/13 淨利', '12/07–12/13 銷量', '12/07–12/13 可用庫存', '12/14–12/20 曝光', '12/14–12/20 點擊率', '12/14–12/20 轉換率'], '欄名');
+  eq(s.header, ['編號', '名稱', '標籤', '12/14–12/20 營收', '12/14–12/20 淨利', '12/14–12/20 銷量', '12/14–12/20 可用庫存', '12/14–12/20 曝光', '12/14–12/20 點擊率', '12/14–12/20 轉換率', '12/07–12/13 營收', '12/07–12/13 淨利', '12/07–12/13 銷量', '12/07–12/13 可用庫存', '12/07–12/13 曝光', '12/07–12/13 點擊率', '12/07–12/13 轉換率'], '欄名');
   eq(s.fmts.length, s.header.length, '格式跟欄對齊');
   eq(s.rows.map(r => r[0]), ['B10', 'B2', 'Z', 'OLD2', 'OLD10'], '最新週營收高到低、其他排後面依編號');
-  eq(s.rows[0], ['B10', '莫筆克名', '爆發品、點擊率<3%', 300, 30, 3, 7, 100, 0, 0, 0, 1000, 0.02, 0], '完整一列（數值型態、有資料的 0 寫 0）');
-  eq(s.rows[1].slice(1), ['名B2', '爆發品', 10, 0, 0, 0, 0, 0, 0, 0, null, null, null], '莫筆克名空白用那一週的名稱；商品表現對不到留空');
-  eq(s.rows[2].slice(3), [0, 0, 0, 0, null, null, null, null, null, null, null], '缺週留空、有資料是 0');
-  eq(s.rows[3].slice(0, 8), ['OLD2', '舊名', '', null, null, null, null, 2], '最新週沒有：標籤空、名稱取有出現的那週');
+  eq(s.rows[0], ['B10', '莫筆克名', '爆發品、點擊率<3%', 300, 30, 3, 7, 1000, 0.02, 0, 100, 0, 0, 0, null, null, null], '完整一列（數值型態、有資料的 0 寫 0）');
+  eq(s.rows[1].slice(1), ['名B2', '爆發品', 10, 0, 0, 0, null, null, null, 0, 0, 0, 0, null, null, null], '莫筆克名空白用那一週的名稱；商品表現對不到留空');
+  eq(s.rows[2].slice(3), [0, 0, 0, 0].concat(Array(10).fill(null)), '缺週留空、有資料是 0');
+  eq(s.rows[3].slice(0, 11), ['OLD2', '舊名', '', null, null, null, null, 1000, 0.02, 0, 2], '最新週沒有：標籤空、名稱取有出現的那週');
   const o = P.ins4wDataSheet(P.ins4wWeeks(weeks), master, old, T);
-  eq([o.perfState, o.rows.every(r => r.slice(-3).every(v => v === null)), o.rows[0][2]], ['stale', true, '爆發品'], '過舊：三欄整欄留空、標籤不用舊點擊率');
-  eq(P.ins4wDataSheet(P.ins4wWeeks(weeks), null, null, T).perfState, 'none', '沒有母表、沒有商品表現不丟錯');
+  eq([o.missing, o.rows.every(r => r.slice(7, 10).every(v => v === null)), o.rows[0][2]], [['12/14–12/20', '12/07–12/13'], true, '爆發品'], '過舊：三欄整欄留空、標籤不用舊點擊率');
+  eq(P.ins4wDataSheet(P.ins4wWeeks(weeks), null, null, T).missing.length, 2, '沒有母表、沒有商品表現不丟錯');
   const conv = freeze([wk('2026/12/14 – 2026/12/21', pr('A', 100)), wk('2026/12/07 – 2026/12/14', pr('A', 100))]), hot = { 1: { impressions: 9, clicks: 3, ctr: 0.3, convRate: 0.02 } }, m1 = { byCode: { A: { id: '1' } } };
   eq([fresh, old].map(f => P.ins4wDataSheet(P.ins4wWeeks(conv), m1, perfOf(f.uploadedAt, hot), T).rows[0][2]), ['弱轉換', ''], '過舊時不判斷轉換類標籤');
   eq(P.ins4wDataSheet(P.ins4wWeeks([wk('2026/12/14 – 2026/12/21', pr('constructor', 1))]), { byCode: {} }, fresh, T).rows[0][1], '名constructor', '編號剛好是物件內建名稱也不會誤抓'); }

@@ -1102,7 +1102,7 @@ Object.assign(App, {
     };
 
     // 上傳前二次確認：顯示檔名 + 目標位置，使用者按「確認寫入」才會真的處理
-    const confirmUpload = (cardLabel, file, input) => new Promise((resolve) => {
+    const confirmUpload = (cardLabel, file, input, noteHtml) => new Promise((resolve) => {
       const size = file && file.size ? `${(file.size / 1024).toFixed(0)} KB` : '';
       this.openModal({
         title: '📥 確認寫入',
@@ -1115,9 +1115,9 @@ Object.assign(App, {
               <div style="font-size:13px;font-weight:700;color:var(--text);margin-top:2px;word-break:break-all">${escapeHtml(file?.name || '')}</div>
               ${size ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">${size}</div>` : ''}
             </div>
-            <div style="margin-top:10px;padding:8px 10px;background:#fef3c7;border-left:3px solid #f59e0b;border-radius:6px;font-size:11px;color:#92400e;line-height:1.5">
+            ${noteHtml || `<div style="margin-top:10px;padding:8px 10px;background:#fef3c7;border-left:3px solid #f59e0b;border-radius:6px;font-size:11px;color:#92400e;line-height:1.5">
               ⚠️ 上週銷售排行會自動往後推位；其他類型直接覆蓋舊資料。
-            </div>
+            </div>`}
           </div>
         `,
         saveLabel: '確認寫入',
@@ -1216,21 +1216,8 @@ Object.assign(App, {
             uploadedAt: Date.now(),
             uploadedBy: this.currentUser?.username || '',
           };
-          const weeks = (Store.get(sKey('weeks'), []) || []).slice();
-          let shifted = false;
-          // 上傳「上週」時自動往後推：weeks[0] → weeks[1] → weeks[2] → weeks[3]，最多保留 4 週
-          // weeks[3] 是隱藏的第四週（不開上傳卡片），用來算「上上上週」的分類
-          // 條件：上傳的是 slot 0 且 period 跟現有 weeks[0] 不同
-          if (slotIdx === 0 && weeks[0] && weeks[0].periodKey !== periodKey) {
-            weeks[3] = weeks[2] || null;
-            weeks[2] = weeks[1] || null;
-            weeks[1] = weeks[0];
-            shifted = true;
-          }
-          while (weeks.length <= slotIdx) weeks.push(null);
-          weeks[slotIdx] = newEntry;
-          // 截斷只保留前 4 週
-          if (weeks.length > 4) weeks.length = 4;
+          // 「上週」換成別的一週時自動往後推，最多 4 週（weeks[3] 沒有上傳卡片，用來算「上上上週」的分類）；每週的曝光（perfPack）跟著那一週走
+          const { weeks, shifted } = insWpSalesPlan(Store.get(sKey('weeks'), []) || [], slotIdx, newEntry, Store.get(sKey('perf'), null));
           // 舊版上傳留下的每列 cost 一起拿掉（一次上傳就清掉 4 週；不改到記憶體裡原本那幾週的物件）
           const slimWeeks = _insWeeksStripCost(weeks);
           _insReadyGate([currentShop]);   // 🛡 洞察表要載入完成（上面讀的 weeks 才是真的舊資料）
@@ -1259,20 +1246,32 @@ Object.assign(App, {
         const file = e.target.files?.[0];
         if (!file) return;
         if (_insReadyBlocked([currentShop], perfInput)) return;   // 擋板（第二道）
-        const ok = await confirmUpload(`${currentShop} · 商品表現（蝦皮）`, file, perfInput);
+        // 先判斷這份是哪一週、要存到哪裡（規則在 INS-WP-PURE）；存不進去的在這裡就擋下
+        const period = insWpFilePeriod(file.name, Date.now());
+        const planNow = () => insWpPerfPlan(Store.get(sKey('weeks'), []) || [], Store.get(sKey('perf'), null), period);
+        const plan = planNow();
+        if (plan.kind === 'block') { showToast(plan.text, 'error', 10000); perfInput.value = ''; return; }
+        const ok = await confirmUpload(`${currentShop} · 商品表現（蝦皮）`, file, perfInput, _insWpPlanHtml(plan));
         if (!ok) return;
         showUploadingOverlay('insight-perf-upload');
         try {
           const result = await this.parseInsightPerfExcel(file);
+          if (!Object.keys(result.byShopeeId).length) throw _insStopErr('這份檔案沒有讀到任何商品，沒有寫入');
+          _insReadyGate([currentShop]);   // 🛡 洞察表要載入完成
+          if (JSON.stringify(planNow()) !== JSON.stringify(plan)) throw _insStopErr('確認的時候雲端資料剛好有更新，這次沒有寫入，請再上傳一次');
           const perfValue = {
             ...result,
+            from: period.from, to: period.to, fileName: file.name,
             uploadedAt: Date.now(),
             uploadedBy: this.currentUser?.username || '',
           };
-          _insReadyGate([currentShop]);   // 🛡 洞察表要載入完成
-          _insDocCapGuard(currentShop, sKey('perf'), perfValue);   // 🛡 單檔上限預檢：超過就 throw、不寫
-          Store.set(sKey('perf'), perfValue);
-          showToast(`「${currentShop} · 商品表現」已上傳`, 'success');
+          const next = insWpPerfApply(Store.get(sKey('weeks'), []) || [], Store.get(sKey('perf'), null), plan, perfValue);
+          const writes = [];
+          if (next.weeks) writes.push({ shop: currentShop, key: sKey('weeks'), value: next.weeks });
+          if (next.perf) writes.push({ shop: currentShop, key: sKey('perf'), value: next.perf });
+          _insDocCapGuardAll(writes);   // 🛡 單檔上限預檢：兩個欄位都換掉之後的大小；超過就 throw、兩個都不寫
+          writes.forEach(w => Store.set(w.key, w.value));
+          showToast(`「${currentShop} · 商品表現」已上傳（${Object.keys(result.byShopeeId).length} 個商品 · ${plan.label}）`, 'success');
           this.render();
         } catch (err) {
           console.error(err);
@@ -1318,6 +1317,7 @@ Object.assign(App, {
         const label = labels[piece] || piece;
         // 擋板（第二道）：清除計畫要讀目前的 weeks → 目前通路要載入完成，不然會用空的 weeks 算計畫、整欄覆蓋
         if (_insReadyBlocked([curShop])) return;
+        const clearNote = insWpClearNote(piece, Store.get(k2('weeks'), []) || [], Store.get(k2('perf'), null));
 
         // 二次確認：避免誤觸 ✕ 弄掉重要資料
         const confirmed = await new Promise((resolve) => {
@@ -1327,6 +1327,7 @@ Object.assign(App, {
             bodyHtml: `
               <div style="font-size:13px;line-height:1.6;color:var(--text)">
                 即將清除 <strong style="color:#dc2626">${escapeHtml(curShop)} · ${escapeHtml(label)}</strong>：這份報表會<strong>從雲端刪除，所有人都看不到</strong>。
+                ${clearNote ? `<div style="margin-top:8px">${escapeHtml(clearNote)}</div>` : ''}
                 <div style="margin-top:10px;padding:10px 12px;background:#fef3c7;border-left:3px solid #f59e0b;border-radius:6px;font-size:12px;color:#92400e">
                   ⚠️ 此動作<strong>無法復原</strong>，要恢復只能重新上傳原始檔案。<br>商品的調整紀錄不受影響。
                 </div>
@@ -1346,7 +1347,7 @@ Object.assign(App, {
         //   null 在 Firestore 端是「欄位存成 null」不是刪欄位；讀取端都把 null 當成沒上傳（master?.byCode、weeks || [] …）。
         //   計畫只會碰 master / weeks / perf，_notes（人工調整紀錄）與未知項目一律不動（見 _insClearPiecePlan）。
         //   唯讀角色由 Store.set 的閘門擋下；雲端寫入失敗由 Store.set 內建的 __notifyCloudFail 通報。
-        const ops = _insClearPiecePlan(curShop, piece, Store.get(k2('weeks'), []) || [], INSIGHT_SHOPS);
+        const ops = _insClearPiecePlan(curShop, piece, Store.get(k2('weeks'), []) || [], INSIGHT_SHOPS, Store.get(k2('perf'), null));
         if (!ops.length) { showToast(`沒有清除：不認得的項目（${label}）`, 'error'); return; }
         ops.forEach(op => {
           Store.set(op.key, op.value);
@@ -2395,8 +2396,7 @@ Object.assign(App, {
       const fname = ins4wFileName(shop, wk.list[0]);
       XLSX.writeFile(wb, fname);
       const tips = [];
-      if (data.perfState === 'stale') tips.push('商品表現還沒更新到最新週，曝光、點擊率、轉換率留空');
-      if (data.perfState === 'none') tips.push('這個通路沒有商品表現資料，曝光、點擊率、轉換率留空');
+      if (data.missing.length) tips.push(`${data.missing.join('、')} 沒有曝光資料，留空`);
       if (wk.bad) tips.push(`有 ${wk.bad} 週的期間讀不出來，沒有匯出`);
       if (adj.undated) tips.push(`有 ${adj.undated} 筆調整沒有日期或格式不對，沒有列出`);
       showToast([`已匯出 ${fname}（四週資料 ${data.rows.length} 筆、淨利表調整紀錄 ${adj.rows.length} 筆）`, ...tips].join('；'), 'success', tips.length ? 9000 : 4000);
@@ -2750,18 +2750,21 @@ function _insNoteNewOpId() {
 // #300：上傳卡片 ✕ 的清除計畫。純函式：不讀全域、不改輸入，可在 node vm 單獨測。
 //   shop：目前通路；piece：卡片 key；weeks：目前的 ec.insight_{shop}_weeks（陣列，新→舊）；shops：允許的通路清單。
 //   回傳 [{ key, value }]，呼叫端逐一 Store.set(key, value)（雲端模式經 forKey 路由寫進 app/insight_{通路}）。
-//   ・master / perf → 該 key 設成 null。
+//   perf：目前的 ec.insight_{shop}_perf（只有清商品表現時用）。
+//   ・master / perf → 該 key 設成 null。清 perf 時，同一期間那一週保存的曝光（perfPack）也一起拿掉，其他週不動。
 //   ・sales / salesPrev / salesPrevPrev 是同一個 weeks 陣列的第 0 / 1 / 2 槽 → 只把那一槽設成 null、其他槽原位保留
 //     （不移位；隱藏的第 4 週 weeks[3] 也保留）；整個陣列都空了才把 weeks 設成 null。
 //   🔴 白名單外的 piece、不在清單的通路、key 以 _notes 結尾（人工調整紀錄）一律不輸出 → 回 []。
 const INS_CLEAR_PIECES = Object.freeze({ master: 'master', perf: 'perf', sales: 0, salesPrev: 1, salesPrevPrev: 2 });
-function _insClearPiecePlan(shop, piece, weeks, shops) {
+function _insClearPiecePlan(shop, piece, weeks, shops, perf) {
   if (typeof shop !== 'string' || !shop || !Array.isArray(shops) || shops.indexOf(shop) < 0) return [];
   if (typeof piece !== 'string' || !Object.prototype.hasOwnProperty.call(INS_CLEAR_PIECES, piece)) return [];
   const t = INS_CLEAR_PIECES[piece];
   let out;
   if (typeof t === 'string') {
     out = [{ key: `ec.insight_${shop}_${t}`, value: null }];
+    const ws = t === 'perf' ? insWpDropPack(weeks, perf) : null;
+    if (ws) out.push({ key: `ec.insight_${shop}_weeks`, value: ws });
   } else {
     const ws = Array.isArray(weeks) ? weeks.slice() : [];
     if (t < ws.length) ws[t] = null;   // 槽位不存在就不補長度（同舊行為）
@@ -2813,14 +2816,23 @@ function insDocCapVerdict(shop, bytes, limit, blockRatio) {
   return { ok: false, pct, msg: shop + '洞察表資料已接近雲端單檔上限（目前 ' + pct.toFixed(1) + '%），這次沒有上傳，雲端資料沒有變。請通知 Keani 處理。' };
 }
 // checks＝[{ shop, key, value }]；measure(shop, key, value) → { bytes, limit } 或 null（量不到）。
+//   同一個通路有好幾筆（例：weeks＋perf 一起換）⇒ 用「全部換掉之後」的大小判斷，那幾筆的 bytes 都是合計。大小是逐欄相加的，
+//   所以合計＝目前整份＋每一筆各自的增減；目前整份用一個不存在的欄位名量出來再扣掉那個欄位（1 個字的欄位名 2＋null 1）。
 //   全部量完才回 { results:[{ shop, key, bytes, pct, ok, measured, msg }], blocked: 第一個超過的那筆或 null, unmeasured:[通路…] }。
 //   呼叫端要在「任何一筆寫入之前」呼叫：blocked 不是 null ⇒ 一筆都不寫。
 function insDocCapCheckAll(checks, measure, blockRatio) {
   const results = [], unmeasured = [];
   let blocked = null;
-  (Array.isArray(checks) ? checks : []).forEach(c => {
-    let m = null;
-    try { m = measure(c.shop, c.key, c.value); } catch (e) { m = null; }
+  const list = Array.isArray(checks) ? checks : [];
+  const sizeOf = (shop, key, value) => { let m = null; try { m = measure(shop, key, value); } catch (e) { m = null; } return m && typeof m.bytes === 'number' && isFinite(m.bytes) ? m : null; };
+  list.forEach(c => {
+    let m = sizeOf(c.shop, c.key, c.value);
+    const same = list.filter(x => x.shop === c.shop);
+    if (m && same.length > 1) {
+      const probe = sizeOf(c.shop, '_', null), all = same.map(x => sizeOf(x.shop, x.key, x.value));
+      const base = probe ? probe.bytes - 3 : 0;
+      m = probe && all.every(Boolean) ? { bytes: base + all.reduce((a, x) => a + x.bytes - base, 0), limit: m.limit } : null;
+    }
     const measured = !!(m && typeof m.bytes === 'number' && isFinite(m.bytes) && m.limit > 0);
     const v = measured ? insDocCapVerdict(c.shop, m.bytes, m.limit, blockRatio) : { ok: true, pct: null, msg: '' };
     if (!measured) unmeasured.push(c.shop);
@@ -2830,12 +2842,149 @@ function insDocCapCheckAll(checks, measure, blockRatio) {
   });
   return { results, blocked, unmeasured };
 }
+// 檢查沒過、沒有寫入（不是解析失敗）：catch 直接顯示原句
+function _insStopErr(msg) { const e = new Error(msg); e.insStop = true; return e; }
 // 上傳流程 catch 的提示：預檢擋下的（err.insCap）直接顯示原句，其他照舊冠「解析失敗：」。
 function _insUploadErrMsg(err) {
   const msg = (err && err.message) || String(err);
-  return (err && (err.insCap || err.insReady)) ? msg : ('解析失敗：' + msg);
+  return (err && (err.insCap || err.insReady || err.insStop)) ? msg : ('解析失敗：' + msg);
 }
 /* ═══ INS-DOC-CAP-PURE-END ═══ */
+/* ═══ INS-WP-PURE-BEGIN：洞察表每週保存曝光、點擊率、轉換率（2026-12-23）純函式，node 測試 scripts/insight-weekly-perf.test.cjs ═══ */
+// 每週的商品表現存在 ec.insight_{通路}_weeks 那一週的 perfPack：{ v:1, from, to（含當天，'YYYY/MM/DD'）, uploadedAt, uploadedBy, fileName, rows }。
+//   rows 是一個字串「商品ID,曝光,點擊率,轉換率;…」：🔴 不要改成以商品 ID 為 key 的物件（索引與容量會多好幾倍）。
+//   ec.insight_{通路}_perf 照舊只放最新一份給畫面用。這一段不碰 Store／DOM／時間，也不改傳進來的物件。日期函式借用 INS-4W-PURE。
+function insWpPack(byShopeeId, meta) {
+  const num = v => (typeof v === 'number' && isFinite(v) ? v : 0), r6 = v => +num(v).toFixed(6);
+  const rows = Object.keys(byShopeeId || {}).filter(id => id && !/[,;]/.test(id)).map(id => {
+    const e = byShopeeId[id] || {};
+    return `${id},${num(e.impressions)},${r6(e.ctr)},${r6(e.convRate)}`;
+  });
+  if (!rows.length) return null;
+  return { v: 1, from: meta.from, to: meta.to, uploadedAt: meta.uploadedAt || null, uploadedBy: meta.uploadedBy || '', fileName: meta.fileName || '', rows: rows.join(';') };
+}
+// 沒有這個欄位 ⇒ null；格式壞掉 ⇒ 一樣 null（當作沒有資料）並 console.warn，不丟錯
+function insWpUnpack(pack) {
+  if (pack === null || pack === undefined) return null;
+  const bad = why => { console.warn('[洞察表] 保存的每週曝光讀不懂，當作沒有資料：' + why); return null; };
+  if (typeof pack !== 'object' || pack.v !== 1) return bad('版本不對');
+  if (!ins4wIsDate(pack.from) || !ins4wIsDate(pack.to)) return bad('期間不對');
+  if (typeof pack.rows !== 'string' || !pack.rows) return bad(`${pack.from} 沒有內容`);
+  const byId = {};
+  for (const line of pack.rows.split(';')) {
+    const c = line.split(','), n = c.slice(1).map(v => (/^\d/.test(v) ? Number(v) : NaN));
+    if (c.length !== 4 || !c[0] || !n.every(isFinite)) return bad(`${pack.from} 有一列格式不對`);
+    byId[c[0]] = { impressions: n[0], ctr: n[1], convRate: n[2] };
+  }
+  return { from: pack.from, to: pack.to, byId };
+}
+const _insWpAdd = (day, n) => { const [y, m, d] = day.split('/').map(Number), e = new Date(Date.UTC(y, m - 1, d + n)); return `${e.getUTCFullYear()}/${_ins4wPad(e.getUTCMonth() + 1)}/${_ins4wPad(e.getUTCDate())}`; };
+const insWpLabel = p => `${p.from.slice(5)}–${p.to.slice(5)}`;
+// 時間（毫秒）→ 台灣那一天之前，最近一個已經結束的週一～週日
+function insWpGuess(ms) {
+  const t = new Date(ms + 8 * 3600 * 1000);
+  const day = `${t.getUTCFullYear()}/${_ins4wPad(t.getUTCMonth() + 1)}/${_ins4wPad(t.getUTCDate())}`, mon = _insWpAdd(day, -((t.getUTCDay() + 6) % 7));
+  return { from: _insWpAdd(mon, -7), to: _insWpAdd(mon, -1) };
+}
+// 上傳的檔案是哪個期間：檔名有「8碼_8碼」而且都是真的日期就用檔名，否則依上傳時間推算（guess:true）
+function insWpFilePeriod(fileName, now) {
+  const m = /(?:^|\D)(\d{4})(\d{2})(\d{2})_(\d{4})(\d{2})(\d{2})(?!\d)/.exec(String(fileName || ''));
+  const p = m && { from: `${m[1]}/${m[2]}/${m[3]}`, to: `${m[4]}/${m[5]}/${m[6]}` };
+  if (p && ins4wIsDate(p.from) && ins4wIsDate(p.to)) return { from: p.from, to: p.to, guess: false };
+  return Object.assign(insWpGuess(now), { guess: true });
+}
+const insWpIsWeek = p => !!p && ins4wIsDate(p.from) && p.to === _insWpAdd(p.from, 6);
+// perf 是哪一週的 → { from, to } 或 null。有記期間就只認那個期間（不是一週 ⇒ null，不可以當成某一週的資料）；沒記（舊版上傳的）用上傳時間推算。
+function insWpPerfPeriod(perf) {
+  if (!perf || !perf.byShopeeId) return null;
+  if (perf.from || perf.to) return insWpIsWeek(perf) ? { from: perf.from, to: perf.to } : null;
+  const t = typeof perf.uploadedAt === 'number' ? perf.uploadedAt : Date.parse(perf.uploadedAt || '');
+  return isFinite(t) ? insWpGuess(t) : null;
+}
+// 期間相同的那一週在陣列的第幾格，沒有回 -1
+const insWpFind = (weeks, p) => (p ? weeks.findIndex(w => { const q = w && ins4wPeriod(w.period); return !!q && q.from === p.from && q.last === p.to; }) : -1);
+const _insWpPut = (weeks, i, pack) => weeks.map((w, k) => (k === i ? Object.assign({}, w, { perfPack: pack }) : w));
+const _insWpFromPerf = (perf, p) => insWpPack(perf.byShopeeId, { from: p.from, to: p.to, uploadedAt: perf.uploadedAt, uploadedBy: perf.uploadedBy, fileName: perf.fileName });
+// perf 要被換掉、或週次要往後推之前先呼叫：perf 所屬那一週還沒有 perfPack ⇒ 補進去（舊分頁傳的、上線前傳的不會丟）。不用補就回同一個陣列。
+function insWpKeepPerf(weeks, perf) {
+  const p = insWpPerfPeriod(perf), i = insWpFind(weeks, p);
+  if (i < 0 || weeks[i].perfPack) return weeks;
+  const pack = _insWpFromPerf(perf, p);
+  return pack ? _insWpPut(weeks, i, pack) : weeks;
+}
+// 上傳銷售排行：slot＝第幾格（0＝上週），entry＝這次的那一週。回 { weeks（新陣列）, shifted }。
+function insWpSalesPlan(weeks, slot, entry, perf) {
+  const old = insWpKeepPerf(Array.isArray(weeks) ? weeks : [], perf), out = old.slice();
+  const p = ins4wPeriod(entry.period), at = p && { from: p.from, to: p.last };
+  // 這一週原本就有保存的 ⇒ 沿用；沒有而 perf 剛好是這一週的（先傳商品表現、後傳銷售）⇒ 放進去
+  const kept = at && old.find(w => w && w.perfPack && insWpFind([w], at) === 0), pf = insWpPerfPeriod(perf);
+  const pack = kept ? kept.perfPack : at && pf && pf.from === at.from && pf.to === at.to ? _insWpFromPerf(perf, pf) : null;
+  const shifted = slot === 0 && !!out[0] && out[0].periodKey !== entry.periodKey;
+  if (shifted) { out[3] = out[2] || null; out[2] = out[1] || null; out[1] = out[0]; }
+  while (out.length <= slot) out.push(null);
+  out[slot] = pack ? Object.assign({}, entry, { perfPack: pack }) : entry;
+  if (out.length > 4) out.length = 4;
+  return { weeks: out, shifted };
+}
+// 上傳商品表現要存到哪裡。period＝insWpFilePeriod 的結果。回 { kind, idx, label, text, red, extra:[補充說明] }：
+//   newest＝最新那週（那一週＋perf）　older＝較舊的某週（只有那一週）　newer＝比最新週還新，等銷售（只有 perf）
+//   notweek＝不是一週（只有 perf，不算任何一週）　block＝擋下
+function insWpPerfPlan(weeks, perf, period) {
+  const ws = Array.isArray(weeks) ? weeks : [], label = insWpLabel(period), tail = period.guess ? '（檔名沒有期間，依上傳日推算）' : '';
+  const list = ws.map(w => w && ins4wPeriod(w.period)).filter(Boolean).sort((a, b) => (a.from < b.from ? 1 : -1));
+  const newest = list[0] || null, oldest = list[list.length - 1] || null, extra = [];
+  const out = (kind, idx, text) => ({ kind, idx, label, text: text + (kind === 'notweek' ? '' : tail), red: kind === 'notweek', extra });
+  // 先傳商品表現、銷售還沒到的那一份只存在 perf：這次換掉它就沒有了，要講
+  const pf = insWpPerfPeriod(perf);
+  const wait = pf && newest && pf.from > newest.last && !(pf.from === period.from && pf.to === period.to);
+  const warnWait = () => { if (wait) extra.push(`先前上傳的 ${insWpLabel(pf)} 商品表現還在等銷售排行，會被這份換掉，之後那一週要重傳。`); };
+  if (!insWpIsWeek(period)) {
+    warnWait();
+    extra.push('仍要寫入的話，只會更新目前畫面的商品表現，不會存進任何一週。');
+    return out('notweek', -1, `檔名是 ${period.from}～${period.to}，不是一週`);
+  }
+  const idx = insWpFind(ws, period);
+  if (idx >= 0) {
+    if (ws[idx].perfPack) extra.push('這一週原本保存的商品表現會換成這份。');
+    if (period.from !== newest.from) return out('older', idx, `補 ${label} 的資料，不影響目前畫面`);
+    warnWait();
+    return out('newest', idx, `存到 ${label} 這一週（目前最新的一週），畫面也會換成這份`);
+  }
+  if (!newest || period.from > newest.last) {
+    warnWait();
+    return out('newer', -1, `${label} 的銷售排行還沒上傳：先更新目前畫面，等那一週的銷售上傳時自動放進去`);
+  }
+  if (period.from < oldest.from) return out('block', -1, `這份是 ${label} 的資料，比目前保存的最舊一週（${oldest.label}）還舊，沒有寫入`);
+  return out('block', -1, `目前保存的週次裡沒有 ${label} 這一週，沒有寫入。請先上傳那一週的銷售排行`);
+}
+// 照 plan 算出要寫的內容：{ weeks: 新陣列或 null（不用寫）, perf: 新的 perf 或 null（不用寫） }
+function insWpPerfApply(weeks, perf, plan, perfValue) {
+  const ws = Array.isArray(weeks) ? weeks : [], put = arr => _insWpPut(arr, plan.idx, _insWpFromPerf(perfValue, perfValue));
+  if (plan.kind === 'older') return { weeks: put(ws), perf: null };
+  const kept = insWpKeepPerf(ws, perf), next = plan.kind === 'newest' ? put(kept) : kept;
+  return { weeks: next === ws ? null : next, perf: perfValue };
+}
+// ✕ 商品表現：拿掉同一期間那一週的 perfPack。沒有要拿的回 null
+function insWpDropPack(weeks, perf) {
+  const ws = Array.isArray(weeks) ? weeks : [], i = insWpFind(ws, insWpPerfPeriod(perf));
+  if (i < 0 || !ws[i].perfPack) return null;
+  return ws.map((w, k) => { if (k !== i) return w; const o = Object.assign({}, w); delete o.perfPack; return o; });
+}
+// ✕ 的確認視窗補充說明（純文字，沒有要補充的回 ''）
+function insWpClearNote(piece, weeks, perf) {
+  const ws = Array.isArray(weeks) ? weeks : [], p = insWpPerfPeriod(perf);
+  if (piece === 'perf') return insWpDropPack(ws, perf) ? `${insWpLabel(p)} 這一週保存的曝光、點擊率、轉換率也會一起清掉，其他週不動。` : '只清目前畫面用的這一份，各週保存的曝光、點擊率、轉換率不動。';
+  const w = ws[{ sales: 0, salesPrev: 1, salesPrevPrev: 2 }[piece]];
+  return w && w.perfPack ? '這一週保存的曝光、點擊率、轉換率也會一起清掉。' : '';
+}
+/* ═══ INS-WP-PURE-END ═══ */
+// 商品表現確認視窗的說明：存到哪一週（一般＝黃、不是一週＝紅）
+function _insWpPlanHtml(plan) {
+  const c = plan.red ? ['#fee2e2', '#dc2626', '#b91c1c'] : ['#fef3c7', '#f59e0b', '#92400e'];
+  return `<div data-ins-plan="${plan.kind}" style="margin-top:10px;padding:8px 10px;background:${c[0]};border-left:3px solid ${c[1]};border-radius:6px;font-size:12px;color:${c[2]};line-height:1.6">
+              <strong>${escapeHtml(plan.text)}</strong>${plan.extra.map(t => `<div>${escapeHtml(t)}</div>`).join('')}
+            </div>`;
+}
 /* ═══ INS-4W-PURE-BEGIN：洞察表「匯出四週資料」（2026-12-23）純函式，node 測試 scripts/insight-export-4weeks.test.cjs ═══ */
 // 只讀：這一段不碰 Store／DOM／時間，也不改傳進來的物件。日期一律 'YYYY/MM/DD' 字串（可直接比大小）。
 const _ins4wPad = n => String(n).padStart(2, '0');
@@ -2868,20 +3017,22 @@ function ins4wWeeks(weeks) {
     if (!w || !Array.isArray(w.products) || !w.products.length) return;
     const p = ins4wPeriod(w.period);
     if (!p) { bad++; return; }
-    list.push({ from: p.from, last: p.last, label: p.label, idx, products: w.products });
+    list.push({ from: p.from, last: p.last, label: p.label, idx, products: w.products, perfPack: w.perfPack });
   });
   const inOrder = list.every((w, i) => !i || list[i - 1].from >= w.from);
   list.sort((a, b) => (a.from < b.from ? 1 : a.from > b.from ? -1 : a.idx - b.idx));
   const prev = !list.length ? null : inOrder ? (list.find(w => w.idx === list[0].idx + 1) || null) : (list[1] || null);
   return { list, bad, prev };
 }
-// 商品表現是不是最新週的：上傳日（台灣日期）要晚於最新週最後一天。'ok'｜'stale'｜'none'（沒有上傳過）；時間讀不出來當 stale。
-function ins4wPerfState(perf, lastDay) {
+// 商品表現（perf）是不是這一週的：有記期間就要完全相同；沒有期間（舊版上傳的）看上傳日（台灣日期）要晚於那一週最後一天。
+//   'ok'｜'stale'｜'none'（沒有上傳過）；時間讀不出來當 stale。
+function ins4wPerfState(perf, w) {
   if (!perf || !perf.byShopeeId) return 'none';
+  if (perf.from || perf.to) return perf.from === w.from && perf.to === w.last ? 'ok' : 'stale';
   const t = typeof perf.uploadedAt === 'number' ? perf.uploadedAt : Date.parse(perf.uploadedAt || '');
   if (!isFinite(t)) return 'stale';
   const d = new Date(t + 8 * 3600 * 1000);
-  return `${d.getUTCFullYear()}/${_ins4wPad(d.getUTCMonth() + 1)}/${_ins4wPad(d.getUTCDate())}` > lastDay ? 'ok' : 'stale';
+  return `${d.getUTCFullYear()}/${_ins4wPad(d.getUTCMonth() + 1)}/${_ins4wPad(d.getUTCDate())}` > w.last ? 'ok' : 'stale';
 }
 // 標籤：規則同畫面 renderInsightTabHtml 的 calcGrowth＋classifyMetrics（🔴 改畫面規則要一起改；測試會抽畫面那段逐格比對）。
 //   不能共用 window.__insightClassify：它在「前一週營收 0、這週有營收」時不算成長率，畫面算爆發品。
@@ -2908,11 +3059,18 @@ function ins4wTag(cur, prev, conv, ctr, T) {
   return [cls(), ctr > 0 && ctr < 0.03 ? '點擊率<3%' : ''].filter(Boolean).join('、');
 }
 const ins4wCodeCmp = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true }) || (a < b ? -1 : a > b ? 1 : 0);
-// 分頁一。wk＝ins4wWeeks 的結果（list 至少一週）。空白格＝null；有資料而值是 0 就是 0。
+// 每一週的曝光資料：商品 ID → { impressions, ctr, convRate }；沒有＝null。用那一週自己的 perfPack；只有最新週沒有 perfPack 時才用 perf。
+function ins4wPerfMaps(list, perf) {
+  return list.map((w, i) => {
+    const u = insWpUnpack(w.perfPack);
+    if (u && u.from === w.from && u.to === w.last) return u.byId;
+    return i === 0 && ins4wPerfState(perf, w) === 'ok' && Object.keys(perf.byShopeeId).length ? perf.byShopeeId : null;
+  });
+}
+// 分頁一。wk＝ins4wWeeks 的結果（list 至少一週）。每週 7 欄、由新到舊。空白格＝null；有資料而值是 0 就是 0。missing＝沒有曝光資料的週次。
 function ins4wDataSheet(wk, master, perf, T) {
-  const byCode = (master && master.byCode) || {}, newest = wk.list[0];
-  const perfState = ins4wPerfState(perf, newest.last);
-  const byId = perfState === 'ok' ? perf.byShopeeId : {};
+  const byCode = (master && master.byCode) || {};
+  const perfs = ins4wPerfMaps(wk.list, perf);
   const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
   const maps = wk.list.map(w => new Map(w.products.map(p => [p.code, p])));
   const prevMap = wk.prev ? maps[wk.list.indexOf(wk.prev)] : new Map();
@@ -2922,21 +3080,19 @@ function ins4wDataSheet(wk, master, perf, T) {
     return (x ? (y.revenue || 0) - (x.revenue || 0) : 0) || ins4wCodeCmp(a, b);
   });
   const header = ['編號', '名稱', '標籤'], fmts = [null, null, null];
-  wk.list.forEach(w => ['營收', '淨利', '銷量', '可用庫存'].forEach(k => { header.push(`${w.label} ${k}`); fmts.push('#,##0'); }));
-  [['曝光', '#,##0'], ['點擊率', '0.00%'], ['轉換率', '0.00%']].forEach(([k, f]) => { header.push(`${newest.label} ${k}`); fmts.push(f); });
+  wk.list.forEach(w => ['營收', '淨利', '銷量', '可用庫存', '曝光', '點擊率', '轉換率'].forEach((k, i) => { header.push(`${w.label} ${k}`); fmts.push(i < 5 ? '#,##0' : '0.00%'); }));
   const rows = codes.map(code => {
-    const m = own(byCode, code), pf = (m && m.id && own(byId, m.id)) || null;
+    const m = own(byCode, code), pfs = perfs.map(byId => (byId && m && m.id && own(byId, m.id)) || null), pf = pfs[0];
     const seen = maps.find(x => x.has(code)).get(code);
     const row = [code, (m && m.mocbicName) || seen.name || '', ins4wTag(maps[0].get(code), prevMap.get(code), pf && pf.convRate, pf && pf.ctr, T)];
-    maps.forEach(x => {
-      const p = x.get(code);
-      if (p) row.push(p.revenue || 0, p.profit || 0, p.qty || 0, (p.stock || 0) - (p.demand || 0));
-      else row.push(null, null, null, null);
+    maps.forEach((x, i) => {
+      const p = x.get(code), f = pfs[i];
+      if (p) row.push(p.revenue || 0, p.profit || 0, p.qty || 0, (p.stock || 0) - (p.demand || 0)); else row.push(null, null, null, null);
+      if (f) row.push(f.impressions || 0, f.ctr || 0, f.convRate || 0); else row.push(null, null, null);
     });
-    if (pf) row.push(pf.impressions || 0, pf.ctr || 0, pf.convRate || 0); else row.push(null, null, null);
     return row;
   });
-  return { header, rows, fmts, perfState };
+  return { header, rows, fmts, missing: wk.list.filter((w, i) => !perfs[i]).map(w => w.label) };
 }
 // 調整紀錄的日期區間（含頭含尾）：起＝最舊一週第一天與最新週起日當月 1 號較早者；迄＝最新週最後一天
 function ins4wAdjRange(list) {

@@ -35,7 +35,7 @@ const before = (s, a, b) => { const i = s.indexOf(a), j = s.indexOf(b); return i
   ok(before(s.slice(s.indexOf('confirmUpload(')), '_insReadyGate([currentShop])', "Store.set(sKey('weeks')"), '每週銷售：寫入前再檢查'); }
 { const s = sliceFrom(mk, "const perfInput = document.getElementById('insight-perf-upload');", 3000);
   ok(before(s, '_insReadyBlocked([currentShop], perfInput)', 'confirmUpload('), '商品表現：確認窗前檢查目前通路');
-  ok(before(s.slice(s.indexOf('confirmUpload(')), '_insReadyGate([currentShop])', "Store.set(sKey('perf')"), '商品表現：寫入前再檢查'); }
+  ok(before(s.slice(s.indexOf('confirmUpload(')), '_insReadyGate([currentShop])', 'Store.set(w.key, w.value)'), '商品表現：寫入前再檢查'); }
 { const s = sliceFrom(mk, "const btn = e.target.closest('[data-clear-piece]');", 6000);
   ok(before(s, '_insReadyBlocked([curShop])', 'this.openModal('), '✕ 清除：確認窗前檢查目前通路');
   ok(before(s.slice(s.indexOf('if (!confirmed) return;')), '_insReadyBlocked([curShop])', 'Store.set(op.key, op.value)'), '✕ 清除：寫入前再檢查'); }

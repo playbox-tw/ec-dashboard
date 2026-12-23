@@ -318,8 +318,8 @@ ESM 有個致命陷阱必須牢記：
   詳細的寫入期間畫面、提示文字、草稿（`ec.insightNoteDrafts`）見 marketing.js `openInsightNoteModal` 與 `_insNoteResultMsg`。
   - **四個欄位的形狀**（2026-11-19 盤點；上傳三種都是 `Store.set` 整個欄位覆蓋、當下直接寫雲端，沒有 dirty／待同步）：
     - `_master`＝`{ byCode:{ 品號:{ id, name, mocbicName } }, sheet, rawRows, headers, uploadedAt, uploadedBy }`。母表上傳是合併式：同品號覆蓋、新品號加入、**舊品號不會被拿掉**（一份檔一次寫四個通路）。
-    - `_weeks`＝陣列（新→舊，最多 4 格，可能有 null 槽）：`{ products:[{ code, name, stock, demand, revenue, profit, qty }], period, periodKey, rawRows, uploadedAt, uploadedBy }`。上傳「上週」而且期間不同時往後推一格、截成 4 格；第 4 格是隱藏的（算「上上上週」分類）。
-    - `_perf`＝`{ byShopeeId:{ 商品ID:{ impressions, clicks, ctr, convRate } }, rawRows, uploadedAt, uploadedBy }`，每次上傳整份換掉；曝光與點擊都是 0 的商品不存。
+    - `_weeks`＝陣列（新→舊，最多 4 格，可能有 null 槽）：`{ products:[{ code, name, stock, demand, revenue, profit, qty }], period, periodKey, rawRows, uploadedAt, uploadedBy }`。上傳「上週」而且期間不同時往後推一格、截成 4 格；第 4 格是隱藏的（算「上上上週」分類）。每週另有選填的 `perfPack`（那一週的曝光、點擊率、轉換率，見下方「每週曝光」）。
+    - `_perf`＝`{ byShopeeId:{ 商品ID:{ impressions, clicks, ctr, convRate } }, rawRows, uploadedAt, uploadedBy }`，每次上傳整份換掉；曝光與點擊都是 0 的商品不存。2026-12-23 起另記 `from`、`to`（含當天，'YYYY/MM/DD'）、`fileName`；舊版上傳的沒有。
     - `_notes` 見上；它是唯一會一直累積的欄位。
   - **瘦身（2026-11-19）**：`_perf` 每個商品不存 `name`、`_weeks` 每列不存 `cost`——全 repo 沒有讀取端（畫面品名來自 `_weeks` 與 `_master`，獲利另外存）。
     每週銷售上傳時會把既有幾週每列的 `cost` 一起拿掉（`_insWeeksStripCost`）。沒有搬正式資料：舊資料裡的 `name`／`cost` 照常讀得進來，各通路下一次上傳後自然消失；舊分頁上傳會把它們寫回來，不影響正確性。
@@ -327,8 +327,22 @@ ESM 有個致命陷阱必須牢記：
   - **上傳前單檔上限預檢（2026-11-19）**：母表／每週銷售／商品表現三個上傳入口在 `Store.set` 之前先過 marketing.js `_insDocCapGuard`／`_insDocCapGuardAll`，
     用 firebase.js `window.__insightDocMeasure(shop, key, value)`（既有訂閱的快照把這次要寫的欄位換進去算大小；唯讀、不多讀、不以 `__cloud` 開頭）量寫上去之後整份文件多大，
     超過 `INS_DOC_BLOCK_RATIO`（95%）就 throw「{通路}洞察表資料已接近雲端單檔上限（目前 xx.x%），這次沒有上傳，雲端資料沒有變。請通知 Keani 處理。」：不寫、不跳「已上傳」、不重畫、記憶體不變。
+    同一個通路一次換兩個欄位（商品表現：`weeks`＋`perf`）用「兩個都換掉之後」的大小判斷（`insDocCapCheckAll` 自己合計），🔴 不可以分開各量一次。
     母表是四個通路先全部算好、全部檢查完才寫，有一個超過就全部不寫。量不到（快照還沒到）⇒ 放行並在 console 留一行。**調整紀錄（`_notes`）不擋**，留下的 5% 就是給它用的。
     🔴 新增會寫 `ec.insight_*_{master|weeks|perf}` 的入口要接這支（`scripts/insight-capguard.test.cjs` 會數）。Console 只讀：`window.__insLastDocCap`。上傳卡的 ✕ 清除（只會變小）沒有接。
+  - **每週曝光（2026-12-23）**：`_perf` 只有最新一份、下週就蓋掉，所以每週另存一份在 `_weeks` 那一週的 `perfPack`：`{ v:1, from, to（含當天）, uploadedAt, uploadedBy, fileName, rows }`，
+    `rows` 是一個字串「商品ID,曝光,點擊率,轉換率;…」（比率 6 位小數）。🔴 不要改成以商品 ID 為 key 的物件（索引與容量會多好幾倍）。讀寫只走 marketing.js `insWpPack`／`insWpUnpack`，壞掉當作沒有資料、console.warn。
+    純函式在 `INS-WP-PURE-BEGIN/END`，node 測試 `scripts/insight-weekly-perf.test.cjs`。畫面、分類、舊的「匯出 Excel」仍只讀 `_perf`。
+    - **上傳商品表現**（`insWpFilePeriod` → `insWpPerfPlan` → `insWpPerfApply`）：檔名有「8碼_8碼」就用檔名，沒有就推算成上傳日（台灣）之前最近一個已結束的週一～週日，並標「依上傳日推算」。
+      最新那週＝存進那一週＋換 `_perf`；較舊的某週＝只存那一週；比最新週還新＝只換 `_perf`，等銷售上傳時自動放進去；比最舊還舊、中間缺那一週＝擋；不是 7 天＝標紅，確認後只換 `_perf`、不算任何一週；0 個商品＝擋。
+    - **上傳銷售排行**（`insWpSalesPlan`，三個格都走）：同一週重傳保留原有的 `perfPack`；往後推時跟著那一週走；這一週沒有而 `_perf` 期間剛好相同就放進去。
+    - 🔴 `_perf` 要被換掉、或週次要往後推之前，一律先過 `insWpKeepPerf`（把舊 `_perf` 補進它所屬、還沒有 `perfPack` 的那一週），不然舊分頁傳的、上線前傳的那一週會丟。新增會換 `_perf` 或 `_weeks` 的入口要照做。
+    - **✕ 商品表現**：`_perf` 設 null，同一期間那一週的 `perfPack` 一起拿掉。**✕ 某一週銷售**：那一週連同 `perfPack` 一起清掉。
+    - **匯出四週資料**：每週 7 欄（營收、淨利、銷量、可用庫存、曝光、點擊率、轉換率），由新到舊；每週用自己的 `perfPack`，只有最新週沒有時才用 `_perf`（有期間要完全相同，沒期間看上傳日晚於最後一天）。
+      沒有就留空、不填 0，完成提示列出缺的週次。列仍是「四週內有銷售列的商品」：完全沒有銷售列、或母表對不到商品 ID 的，曝光不會出現在匯出檔。
+    - **已知限制**：舊分頁重傳商品表現只換 `_perf`，已經有 `perfPack` 的那一週不會跟著更新；要用新版再傳一次。部署後要請大家重新整理。
+    - **回滾**＝還原這個 commit（要 bump 版號），不用搬資料：舊程式忽略 `perfPack` 與 `_perf` 的 from／to／fileName，往後推週時 `perfPack` 會跟著留下。
+      但舊程式**重傳同一週銷售會弄丟那一週的 `perfPack`**（整週物件重建），✕ 商品表現也不會清 `perfPack`；重新上線後要核對那幾週。
 - `app/main` 欄位 `ec.adjOwnerTimeline` — 通路負責人的雲端設定（#306），
   形狀 `{ v:1, segs:[ { shop, from:'YYYY-MM-DD', owner:<username>, ownerName, by, at:<數字> } ] }`，一段只管一個通路。
   - **讀取**：daily.js 寫死的 `ADJ_OWNER_TIMELINE` 是 BASE，永遠參與；雲端段疊在上面，某通路某天＝生效日 ≤ 那天裡最新的一段。
