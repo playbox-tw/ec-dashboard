@@ -530,8 +530,20 @@ ESM 有個致命陷阱必須牢記：
   - 兩邊都傳過上架清單 ⇒ 只由清單更新的欄位（`PCH_PROD_LIST_FIELDS`、寄倉內層 `PCH_PROD_SHIP_LIST_FIELDS`）整組用 `lastSeenExport` 較新那份，不算衝突。🔴 新增「只由清單更新」的欄位要加進這兩份清單。
   - 沒有基準而且內容不同 ⇒ 標紅、預設不推（勾選＝內容不同的用這台的，雲端獨有的保留，不刪雲端）。一次刪超過 20 個、料號空白或重複、另一個分頁有未同步修改 ⇒ 不推。
   - 推送：讀雲端 → 合併 → 寫前再讀 → `setField` → 讀回比對；全部成立才寫回本機、更新基準、清待推。🔴 存主檔要走 `pchomeSaveProducts`，不可以直接 `setField('list')`。
-  - 純函式在 profit.js `PCH-PROD-MERGE-PURE-BEGIN/END`，node 測試 `scripts/pchome-products-merge.test.cjs`（`PCHOME_BACKUP_DIR` 指到備份資料夾時用真實資料）。對帳資料仍是整份覆蓋。
+  - 純函式在 profit.js `PCH-PROD-MERGE-PURE-BEGIN/END`，node 測試 `scripts/pchome-products-merge.test.cjs`（`PCHOME_BACKUP_DIR` 指到備份資料夾時用真實資料）。對帳資料另有逐月合併，見下一點。
   - 回滾＝還原這個 commit；基準 key 留著無害。舊分頁仍是整份覆蓋，部署後要請大家重新整理。
+- **PChome 對帳資料同步＝逐月合併**（#614；`app/pchome_recon` 欄位 `data`＝`{ 帳務月: {…} }`，雲端形狀沒變，沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：
+  - 月份取聯集，**絕不刪月份**。每個月拆兩部分各自判斷：「對帳檔」（期間、segments、匯出時間、上傳時間、ts）與「對帳單」（手填的 A/B/C/D/F／備註）。
+  - 對帳檔：內容相同用匯出時間較新的；不同就比匯出時間、再比上傳時間。對帳單：內容相同不處理；只有一邊有就用有的；不同比 `更新時間`。分不出新舊＝衝突。
+  - 不認得的欄位算在對帳檔那一部分（跟著選中的那一邊走）；只有一邊有的一律保留、不算內容不同。🔴 新增手填的欄位要放在 `對帳單` 裡面，放在外層會被當成對帳檔的內容。
+  - 衝突：預覽標紅、不勾，每一處都選「用這台的／用雲端的」才能勾，確認時再問一次。兩邊都改過、雲端較新 ⇒ 用雲端的，預覽寫出這台哪些數字不會用到。
+  - 推送：讀雲端 → 合併 → 寫前再讀（變了重算一次，再變就停）→ `setField` → 讀回比對；全部成立才寫回本機、清待推。讀不到、只有快取、有沒選過的衝突、雲端突然變空 ⇒ 不推、待推留著。
+    「突然變空」靠本機 key `ec_pchome_recon_seen`（這台看過雲端有資料）。推送途中又存過（`_pchReconPushedClean` 用內容核對）⇒ 待推留著。
+  - 合併結果跟雲端一樣 ⇒ 不寫雲端、直接解除待推；但這台有內容不會用到時仍會列在預覽，讓人先看過。收到內容相同的雲端快照也會自動解除。
+  - 待推時不套用雲端快照（`__pchomeApplyCloudRecon`）。存檔走 `pchomeSaveRecon`（讀回核對，寫不進本機會跳警告，這次開頁仍可推）。🔴 推雲端只走 `pchomeSyncRecon`，不可以直接 `setField('data')`。
+  - 純函式在 profit.js `PCH-RECON-MERGE-PURE-BEGIN/END`，node 測試 `scripts/pchome-recon-merge.test.cjs`。
+  - **已知限制**：兩個人在同一秒推送仍可能後面的蓋掉前面的（同 #615，不是交易）；比新舊靠各台電腦的時鐘；舊分頁仍是整包覆蓋，部署後要請大家重新整理。
+  - 回滾＝還原這個 commit 再部署（要 bump 版號）；`ec_pchome_recon_seen` 留著無害。
 - 通路健檢（路由 `health`，js/pages/health.js，方案 docs/plan-channel-health.md）——**只讀頁，不存任何資料**；評分標準版本讀 `app/health_rules`（`__cloudHealthRules`）。
   KPI 月結經 profit.js 的唯讀轉接 `window.__healthKpiSnapshot(months)`（口徑＝KPI 頁 `_kpiShopCalc` / `_kpiRealRev` / `_kpiCommonColTotals`）。
   商品層（塊 B：蝦皮廣告效率、蝦皮／MOMO／PChome 商品結構與拖累商品）經 profit.js 的 `__healthLoadProducts(平台)`＋`__healthProductSnapshot(平台, 通路, 月)`，
