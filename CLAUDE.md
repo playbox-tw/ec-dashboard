@@ -660,7 +660,7 @@ ESM 有個致命陷阱必須牢記：
     窗口內的雲端現值看 `_profitMem`。沒有本機報表的裝置開頁就設旗標，不多載資料。按同步或開預覽且有東西在等窗口內的報表時，才呼叫 `__loadShopeeSubs`。
     登記內容損毀＝清空並拿掉旗標，重新比對一次。
   - **回滾**：`_REPORT_DIRTY_GATE` 改 false 再部署（要 bump 版號）＝sweep、MOMO 鈕計數、雲端守衛回到舊行為（localStorage 有就推），也不跑遷移。`lsSave` 與推送後清除照舊，登記繼續維持。
-  - **已知限制**：兩台同改同一期是後推者贏。`ec_split` 與多類 MOMO key 仍是 localStorage 有就推（酷澎報表、退貨自 #575 起也要登記，見下一點）。`setShop` 的全域同步鈕只看有沒有資料就亮，不代表有待推（實際數字看 `__profitPendingCount()`）。
+  - **已知限制**：兩台同改同一期是後推者贏。`ec_split` 仍是 localStorage 有就推（酷澎報表、退貨自 #575、7 類 MOMO 上傳自 #609 起也要登記，見下面兩點）。`setShop` 的全域同步鈕只看有沒有資料就亮，不代表有待推（實際數字看 `__profitPendingCount()`）。
     部署時要請大家關掉舊分頁重開：舊分頁存的報表不會登記。
   - 除錯（都是唯讀，不以 `__cloud` 開頭、不影響本機防寫物件數）：`__reportDirtyState()`、`window.__reportDirtyMigrateReport`。
 - 酷澎報表、退貨的持久 dirty 登記（#575，2026-12-18；跟上面蝦皮報表同一套想法，但登記、旗標、函式各自獨立）：
@@ -683,8 +683,27 @@ ESM 有個致命陷阱必須牢記：
   - `syncToCloud` 沒傳 `allowKeys`＝蝦皮鈕：歸屬是 momo／coupang／pchome 的一律不推、登記不清，收尾提示各頁還有幾筆。掃描剛撿進來的立刻放回去，這次開頁存過的留在待推。有傳 `allowKeys` 的（各預覽、MO+ 自動推）照舊。
   - 🔴 新增通路或新的 key 要改 `_pendingKeyOwner`。歸屬不明（含分析／成長／測試規則）照推；過濾一律寫「排除其他三個通路」，不可以寫「只留 shopee」，會無聲漏推。
   - MOMO 鈕亮暗（`_momoSyncPendingCount`）與 MOMO 預覽共用 `momoPageSyncs`：只管 momo 自己的＋`ec_split`＋規則設定，不列蝦皮報表、調整、編輯值。蝦皮鈕被刪除守衛擋下的只會是後兩種，要到 MOMO 預覽勾選推；`ec_split` 預設不勾。
-  - MOMO 預覽：F1102（`exportedAt`）、E001 與 MO+ 訂單數／未建檔（`uploadedAt`）內容不同而且雲端較新 ⇒ 標紅、預設不勾、勾回要確認（純函式 `momoCloudNewer`，換成數字比；看不懂、空白、相同都照舊打勾）。S1103、倉租、C1105 還沒有（2B）。
-  - 還沒登記的 7 類 MOMO 上傳（`MOMO_UPLOAD_NO_REG`）本機有就算待推，提示不數筆數、一次開頁只講一次（第 2B 塊才做登記）。
+  - 7 類 MOMO 上傳（#609）只算登記過的，併進「MOMO N 筆」；「如果剛剛有上傳 MOMO 檔案…」那句只有這台還有舊版存的、沒跟雲端比過的資料才講，一次開頁一次。
+- 7 類 MOMO 上傳的持久 dirty 登記（#609＝#575 第 2B 塊；純函式 profit.js `MOMO-UP-PURE-BEGIN/END`、機制 `MOMO-UP-CORE-BEGIN/END`，node 測試 `scripts/momo-upload-dirty.test.cjs`）：
+  - **範圍**（`MOMO_UP_PREFIX`）：F1102、S1103、E001（3 段＋4 碼）、C1105 每日單數、倉租、MO+ 訂單數、MO+ 未建檔。`ec_split`、月對帳、運費、商品主檔、逐列成本、成本表都不在裡面。
+  - 🔴 **新增 MOMO 上傳類別要接登記**：前綴加進 `MOMO_UP_PREFIX` 與 `_MOMO_UP_KIND`、`_pendingKeyOwner` 要判成 momo、雲端讀寫接 `_momoUpCloudRead`／`_momoUpPush`，存檔一律走 `_momoUpSave`（不可以自己 `localStorage.setItem`），不然不會被推。node 測試會數寫入點。
+  - **登記** `ec_momo_up_dirty`＝`{ key: savedAt }`。`_momoUpSave` 給每份加 `savedAt`（毫秒，連存兩次也不會一樣）→ 登記 → 寫本機並讀回 → 記憶體 → 待推。localStorage 有 ≠ 待推。
+    是否待推只問 `_momoUpPendingKeys`／`_momoUpIsPending`；要推的那份只從 `_momoUpPick` 拿（預覽、刪除守衛、推送同一支）。
+  - **本機存不進去**：這次開頁用記憶體那份照樣待推，畫面上方固定紅色警告（推完或存進去才消失）。重整後本機那份比登記舊、沒有 `savedAt`、解不開或不存在 ⇒「沒有存穩」：不推、不放回記憶體、不擋雲端版，預覽列出「請重新上傳」。
+  - **舊版（舊分頁）存的**：沒有登記也沒有 `savedAt` ⇒ 進 MOMO 頁或開 MOMO 預覽時跟雲端比一次（`_momoUpCompareRun`，🔴 不可以在開站或蝦皮頁跑）。不用推的把原字串指紋記在 `ec_momo_up_decided`，內容變了就重比；
+    讀不到雲端或只有快取 ⇒ 不記、下次再比、鈕保持亮著。要推的補登記（`savedAt` 用佔位值 1，不當時間、推上雲時拿掉）。本機資料一律不刪。登記損毀 ⇒ 清空，有 `savedAt` 的也重比一輪（`decided['*']`）。
+  - **新舊比較只有一支** `momoUpCompare`（預覽、舊資料比對、推送前檢查共用），回 `local`／`cloud`／`unknown`：F1102 先比 `exportedAt`；再比兩邊都有的 `savedAt`；再比兩邊都有的同一個原本時間欄。🔴 不可以拿一邊的 `savedAt` 比另一邊的 `uploadedAt`。
+    內容不同而且不是本機較新 ⇒ 標紅、不勾、勾回要確認。比內容前兩邊拿掉 `savedAt`／`uploadedAt`／`exportedAt`／`uploads`，本機先套 `momoFsSanitizeDeep`；內容相同也要推的只有兩種（`momoUpDataTime`）：F1102 資料時間較新、C1105 `uploads` 最後一筆的 `at` 較新（🔴 KPI 帶入靠 `uploads` 有沒有下個月 1 號以後的上傳判斷整月傳完沒，不推會一直停在「月底後再傳一次整月」）；`uploads` 不算進 `willDelete`。
+    ⚠ S1103、倉租的雲端舊資料沒有任何時間，修改既有期別的第一次一定是「分不出新舊」，要手動勾；推過一次之後雲端就有 `savedAt`。
+  - **推送前從伺服器再讀一次**：跟預覽時的指紋不同 ⇒ 不推，「同事剛剛更新過」；MO+ 自動推（沒經過預覽）⇒ 雲端較新而且內容不同才不推，分不出照推；讀不到或只有快取 ⇒ 不推、登記留著。
+    S1103、E001 的 `getDoc` 沒有強制讀伺服器的參數，靠 `fromCache` 判斷。推成功而且登記的 `savedAt` 等於推出去的才清；唯讀一律不比、不推、不清。
+  - **「以雲端為準」**（`momoUpUseCloud`）：重讀伺服器 → 記憶體換雲端版 → 清登記與待推、記進已比對。不寫雲端、不刪本機。它不在 app.js `__RO_WRITE_RE`，靠第一行 `_roSyncBlocked` 擋唯讀。
+  - 優化紀錄 `ec_momo_optlog|` 只有 MOMO 鈕的計數改成「跟雲端不同才算」（`_momoOptlogNeedsPush`，雲端還沒載到算待推），推送、合併不變。
+  - **跟雲端相同就解除待推**（`_momoUpReleaseSame`，只有開 MOMO 預覽時）：從伺服器確認有這份、內容相同 ⇒ 清登記與待推、記憶體換雲端版、這一列不列出，預覽寫「N 份 MOMO 上傳跟雲端相同，不用再同步」。不寫雲端、不刪本機。
+    讀不到或只有快取、比對期間又存過、沒有存穩、唯讀 ⇒ 不解除。MO+ 兩條自動推不走這支。
+  - **已知限制**：重傳跟雲端一樣的檔，鈕會先亮，開一次預覽才暗。舊分頁讀得懂 `savedAt`，但它自己存的不登記，要等新版進 MOMO 頁比對。
+  - **回滾**：還原 #609 的合併再部署（要 bump 版號）；登記與指紋留在本機無害，但之後重新上線前要考慮換 key 名（回滾期間存的檔不會更新登記）。
+  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：`__momoUpState()`。
 - MOMO 商品主檔本機壓縮（docs/plan-momo-compress.md §8 第 1 塊＝讀取端相容 LZ1、§9 第 2 塊＝寫入壓縮＋就地壓縮；firebase.js 的 hook 是可選的第 3 塊，還沒做）：
   - 範圍只有 `ec_momo_products|<通路>` 與 `ec_momo_products_lastpushed|<通路>`；`ec_momo_cost_by_origin`（含 `_meta`）不壓（#175，firebase.js 直接 `JSON.parse` 它）。
   - 讀：一律走 `_momoLsRead(k, 'array'|'sigmap')` / `_momoLsReadNote`（回 `{state:'absent'|'ok'|'bad'}`；舊 JSON 不檢查形狀＝跟改版前逐字相同）。

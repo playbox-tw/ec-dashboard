@@ -124,7 +124,7 @@ const rep = ts => ({ month: '2026-11', rows: [row('A')], orderNos: [], ts }), J 
   eq((push.match(/const out=cupStripDerived\(data\); _cupRdSentTs\.set\(pk,_repTs\(out\)\)/g) || []).length, 2, '報表、退貨推送都拿掉計算欄位並記下 ts');
   const guard = body('async function _momoFullPushDeleteGuard(', '\nasync function syncToCloud('); ok(/cupRdComparable\(localV\), b=cupRdComparable\(cloudV\)/.test(guard), '守衛兩邊都拿掉計算欄位再比');
   const pv = body('async function momoOpenSyncPreview(', '\n}\n'); ok(/else items=items\.filter\(it=>momoPageSyncs\(it\.key,_pendingKeyOwner,cupIsOptlogKey\)\);/.test(pv), 'MOMO 預覽不列酷澎（判準 momoPageSyncs，逐類測試在 shopee-only-sync.test.cjs）'); ok(/cupRdReportSame\(lr,cr\)/.test(pv), '預覽用拿掉後的內容比');
-  const cnt = body('function _momoSyncPendingCount(', '\nfunction momoRefreshSyncBtn('); ok(/\|\| momoIsShardedE001Key\(k\)/.test(cnt) && /k==='ec_momo_cost_by_origin' && _costDirty\)/.test(cnt), 'MOMO 鈕計數含 E001 與成本表');
+  const cnt = body('function _momoSyncPendingCount(', '\nfunction momoRefreshSyncBtn('); ok(/_momoUpScan\(\)/.test(cnt) && /k==='ec_momo_cost_by_origin' && _costDirty\)/.test(cnt), 'MOMO 鈕計數含 7 類上傳（登記，#609）與成本表');
   ok(!/cupIs(Report|Msf|Note)Key\(k\)/.test(cnt), 'MOMO 鈕計數不含酷澎報表、退貨、備註（預覽不列）');
   for (const f of ['cupSaveReport', 'cupSaveReturns']) ok(/_cupRdHold\.delete\(k\); _cupRdDirtyAdd\(k,payload\.ts\); _markPending\(k\);/.test(fnOf(f)), f + ' 有登記');
   ok(/_cupRdDirtyHas\(k\)\) return true;/.test(body('window.__momoShouldSkipCloudOverwrite=function(k){', '\n};')), '有登記時雲端快照不蓋');
