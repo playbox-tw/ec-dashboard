@@ -591,6 +591,7 @@ Object.assign(App, {
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <button id="insight-upload-open" class="btn-add" style="padding:6px 14px;font-size:12px">📤 上傳檔案</button>
               ${sales ? `<button id="insight-export" class="btn-add" style="padding:6px 12px;font-size:12px">⬇ 匯出 Excel</button>` : ''}
+              ${_ins4wBtnHtml(weeks)}
             </div>
           </div>
         </div>
@@ -1058,6 +1059,7 @@ Object.assign(App, {
       btn.addEventListener('click', () => {
         const shop = btn.dataset.insightShop;
         if (shop === currentShop) return;
+        _ins4wCancel();   // 等待中的「匯出四週資料」取消
         this.filter.insightShop = shop;
         this.filter.insightCompare = ''; // 切賣場時重置對照週
         // ⚠️ 不要呼叫 _persistInsightPrefs()：此刻 filter 還是「舊賣場」的設定，
@@ -1623,6 +1625,7 @@ Object.assign(App, {
     // 匯出 Excel（當前賣場）
     const exportBtn = document.getElementById('insight-export');
     if (exportBtn) exportBtn.addEventListener('click', () => this.exportInsightExcel());
+    this._bindInsight4wBtn();
 
     // 商品備註 modal
     document.querySelectorAll('[data-insight-note]').forEach(btn => {
@@ -2349,6 +2352,65 @@ Object.assign(App, {
     XLSX.writeFile(wb, fname);
     showToast(`已匯出 ${fname}（${rows.length} 筆）`, 'success');
   },
+  // 「⬇ 匯出四週資料」（2026-12-23）：四週資料＋淨利表調整紀錄，兩個分頁。全程只讀；規則在 INS-4W-PURE。
+  async exportInsight4Weeks() {
+    if (_ins4w.busy) return;
+    if (typeof XLSX === 'undefined') { showToast('XLSX 函式庫未載入', 'error'); return; }
+    const INSIGHT_SHOPS = ['玩樂', '好麻吉', '森之旅', '維克'];
+    const shop = INSIGHT_SHOPS.indexOf(this.filter.insightShop) >= 0 ? this.filter.insightShop : '玩樂';
+    const weeksNow = () => Store.get(`ec.insight_${shop}_weeks`, []) || [];
+    if (!ins4wHasData(weeksNow())) { showToast('此通路尚無洞察表資料', 'error'); return; }
+    if (!ins4wWeeks(weeksNow()).list.length) { showToast('每一週的期間都讀不出來，沒有匯出', 'error', 6000); return; }
+    // 只換按鈕那一格，不整頁重畫（捲動位置、開著的選單不動）
+    const paint = () => {
+      const b = document.getElementById('insight-export-4w');
+      if (!b) return;
+      b.outerHTML = _ins4wBtnHtml(weeksNow());
+      this._bindInsight4wBtn();
+    };
+    const token = ++_ins4w.token;
+    _ins4w.busy = true; paint();
+    try {
+      const st = await _ins4wPrepare(shop, token);
+      if (st === 'cancel') return;
+      if (st !== 'ok') { showToast('淨利表調整紀錄還沒載入完成，請稍後再按一次', 'error', 6000); return; }
+      // 以下同步做完：讀到的是同一個時間點的資料
+      const wk = ins4wWeeks(weeksNow());
+      if (!wk.list.length) { showToast('此通路尚無洞察表資料', 'error'); return; }
+      const T = Object.assign({}, window.INSIGHT_DEFAULT_THRESHOLDS, Store.get('ec.insightThresholds', {}) || {});
+      const data = ins4wDataSheet(wk, Store.get(`ec.insight_${shop}_master`, null), Store.get(`ec.insight_${shop}_perf`, null), T);
+      const mk = window.makeUserIdentityResolver;
+      const adj = ins4wAdjSheet(Store._profitMem, shop, ins4wAdjRange(wk.list), window._growthPeriodOf, mk ? mk(Store.get(Store.KEYS.users, []) || []) : null);
+      const ws1 = XLSX.utils.aoa_to_sheet([data.header, ...data.rows]);
+      data.rows.forEach((r, ri) => data.fmts.forEach((z, c) => {
+        const cell = z && ws1[XLSX.utils.encode_cell({ r: ri + 1, c })];
+        if (cell && cell.t === 'n') cell.z = z;
+      }));
+      ws1['!cols'] = data.header.map((h, c) => ({ wch: c === 0 ? 12 : c === 1 ? 32 : c === 2 ? 20 : 19 }));
+      const ws2 = XLSX.utils.aoa_to_sheet([adj.header, ...adj.rows]);
+      ws2['!cols'] = [12, 12, 10, 60, 16, 24].map(wch => ({ wch }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws1, '四週資料');
+      XLSX.utils.book_append_sheet(wb, ws2, '淨利表調整紀錄');
+      const fname = ins4wFileName(shop, wk.list[0]);
+      XLSX.writeFile(wb, fname);
+      const tips = [];
+      if (data.perfState === 'stale') tips.push('商品表現還沒更新到最新週，曝光、點擊率、轉換率留空');
+      if (data.perfState === 'none') tips.push('這個通路沒有商品表現資料，曝光、點擊率、轉換率留空');
+      if (wk.bad) tips.push(`有 ${wk.bad} 週的期間讀不出來，沒有匯出`);
+      if (adj.undated) tips.push(`有 ${adj.undated} 筆調整沒有日期或格式不對，沒有列出`);
+      showToast([`已匯出 ${fname}（四週資料 ${data.rows.length} 筆、淨利表調整紀錄 ${adj.rows.length} 筆）`, ...tips].join('；'), 'success', tips.length ? 9000 : 4000);
+    } catch (e) {
+      console.error('[洞察表] 匯出四週資料失敗', e);
+      showToast('匯出失敗，沒有產生檔案，請再試一次', 'error', 6000);
+    } finally {
+      if (_ins4w.token === token) { _ins4w.busy = false; paint(); }
+    }
+  },
+  _bindInsight4wBtn() {
+    const b = document.getElementById('insight-export-4w');
+    if (b) b.addEventListener('click', () => this.exportInsight4Weeks());
+  },
 });
 
 // ── 洞察表調整紀錄：逐筆新增 / 編輯 / 刪除（技術債 #259）─────────────────────
@@ -2774,6 +2836,196 @@ function _insUploadErrMsg(err) {
   return (err && (err.insCap || err.insReady)) ? msg : ('解析失敗：' + msg);
 }
 /* ═══ INS-DOC-CAP-PURE-END ═══ */
+/* ═══ INS-4W-PURE-BEGIN：洞察表「匯出四週資料」（2026-12-23）純函式，node 測試 scripts/insight-export-4weeks.test.cjs ═══ */
+// 只讀：這一段不碰 Store／DOM／時間，也不改傳進來的物件。日期一律 'YYYY/MM/DD' 字串（可直接比大小）。
+const _ins4wPad = n => String(n).padStart(2, '0');
+// 'YYYY/MM/DD' 是不是真的存在的日期
+function ins4wIsDate(s) {
+  const m = /^(\d{4})\/(\d{2})\/(\d{2})$/.exec(typeof s === 'string' ? s : '');
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+// '2026/12/14 – 2026/12/21'（迄日不含當天）→ { from:'2026/12/14', last:'2026/12/20', label:'12/14–12/20' }；解析不出來回 null
+function ins4wPeriod(period) {
+  const m = /^(\d{4}\/\d{2}\/\d{2})\s*[–\-—]\s*(\d{4}\/\d{2}\/\d{2})$/.exec(typeof period === 'string' ? period.trim() : '');
+  if (!m || !ins4wIsDate(m[1]) || !ins4wIsDate(m[2])) return null;
+  const [y, mo, d] = m[2].split('/').map(Number);
+  const e = new Date(Date.UTC(y, mo - 1, d - 1));
+  const last = `${e.getUTCFullYear()}/${_ins4wPad(e.getUTCMonth() + 1)}/${_ins4wPad(e.getUTCDate())}`;
+  if (last < m[1]) return null;
+  return { from: m[1], last, label: `${m[1].slice(5)}–${last.slice(5)}` };
+}
+// 按鈕能不能按：任何一週有商品
+function ins4wHasData(weeks) {
+  return Array.isArray(weeks) && weeks.some(w => w && Array.isArray(w.products) && w.products.length > 0);
+}
+// 依起日由新到舊排序。bad＝有商品但期間讀不出來的週數。
+//   prev＝算標籤用的「前一週」：陣列本來就是新到舊時取最新週的下一格（同畫面；那一格是空的＝沒有前一週），次序亂掉才取排序後的第二週。
+function ins4wWeeks(weeks) {
+  const list = []; let bad = 0;
+  (Array.isArray(weeks) ? weeks : []).forEach((w, idx) => {
+    if (!w || !Array.isArray(w.products) || !w.products.length) return;
+    const p = ins4wPeriod(w.period);
+    if (!p) { bad++; return; }
+    list.push({ from: p.from, last: p.last, label: p.label, idx, products: w.products });
+  });
+  const inOrder = list.every((w, i) => !i || list[i - 1].from >= w.from);
+  list.sort((a, b) => (a.from < b.from ? 1 : a.from > b.from ? -1 : a.idx - b.idx));
+  const prev = !list.length ? null : inOrder ? (list.find(w => w.idx === list[0].idx + 1) || null) : (list[1] || null);
+  return { list, bad, prev };
+}
+// 商品表現是不是最新週的：上傳日（台灣日期）要晚於最新週最後一天。'ok'｜'stale'｜'none'（沒有上傳過）；時間讀不出來當 stale。
+function ins4wPerfState(perf, lastDay) {
+  if (!perf || !perf.byShopeeId) return 'none';
+  const t = typeof perf.uploadedAt === 'number' ? perf.uploadedAt : Date.parse(perf.uploadedAt || '');
+  if (!isFinite(t)) return 'stale';
+  const d = new Date(t + 8 * 3600 * 1000);
+  return `${d.getUTCFullYear()}/${_ins4wPad(d.getUTCMonth() + 1)}/${_ins4wPad(d.getUTCDate())}` > lastDay ? 'ok' : 'stale';
+}
+// 標籤：規則同畫面 renderInsightTabHtml 的 calcGrowth＋classifyMetrics（🔴 改畫面規則要一起改；測試會抽畫面那段逐格比對）。
+//   不能共用 window.__insightClassify：它在「前一週營收 0、這週有營收」時不算成長率，畫面算爆發品。
+function ins4wTag(cur, prev, conv, ctr, T) {
+  if (!cur) return '';
+  const rev = cur.revenue || 0, pre = prev ? (prev.revenue || 0) : 0;
+  const g = !prev ? (rev > 0 ? null : 0) : pre > 0 ? (rev - pre) / pre : rev > 0 ? Infinity : 0;
+  const cls = () => {
+    if (g !== null) {
+      const p = g * 100;
+      if (p > T.explosion) return '爆發品';
+      if (p >= T.growth) return '成長品';
+      if (p < T.heavyDrop) return '重跌品';
+      if (p <= T.drop) return '衰退品';
+    }
+    const c = (ctr || 0) * 100, v = (conv || 0) * 100;
+    if (c > T.ctrMin) {
+      if (!conv) return '零轉換';
+      if (v >= T.weakConvMin && v < T.weakConvMax) return '弱轉換';
+      if (v >= T.lowConvMin && v <= T.lowConvMax) return '轉換偏低';
+    }
+    return '';
+  };
+  return [cls(), ctr > 0 && ctr < 0.03 ? '點擊率<3%' : ''].filter(Boolean).join('、');
+}
+const ins4wCodeCmp = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true }) || (a < b ? -1 : a > b ? 1 : 0);
+// 分頁一。wk＝ins4wWeeks 的結果（list 至少一週）。空白格＝null；有資料而值是 0 就是 0。
+function ins4wDataSheet(wk, master, perf, T) {
+  const byCode = (master && master.byCode) || {}, newest = wk.list[0];
+  const perfState = ins4wPerfState(perf, newest.last);
+  const byId = perfState === 'ok' ? perf.byShopeeId : {};
+  const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
+  const maps = wk.list.map(w => new Map(w.products.map(p => [p.code, p])));
+  const prevMap = wk.prev ? maps[wk.list.indexOf(wk.prev)] : new Map();
+  const codes = [...new Set(maps.reduce((a, m) => a.concat([...m.keys()]), []))].sort((a, b) => {
+    const x = maps[0].get(a), y = maps[0].get(b);
+    if (!!x !== !!y) return x ? -1 : 1;
+    return (x ? (y.revenue || 0) - (x.revenue || 0) : 0) || ins4wCodeCmp(a, b);
+  });
+  const header = ['編號', '名稱', '標籤'], fmts = [null, null, null];
+  wk.list.forEach(w => ['營收', '淨利', '銷量', '可用庫存'].forEach(k => { header.push(`${w.label} ${k}`); fmts.push('#,##0'); }));
+  [['曝光', '#,##0'], ['點擊率', '0.00%'], ['轉換率', '0.00%']].forEach(([k, f]) => { header.push(`${newest.label} ${k}`); fmts.push(f); });
+  const rows = codes.map(code => {
+    const m = own(byCode, code), pf = (m && m.id && own(byId, m.id)) || null;
+    const seen = maps.find(x => x.has(code)).get(code);
+    const row = [code, (m && m.mocbicName) || seen.name || '', ins4wTag(maps[0].get(code), prevMap.get(code), pf && pf.convRate, pf && pf.ctr, T)];
+    maps.forEach(x => {
+      const p = x.get(code);
+      if (p) row.push(p.revenue || 0, p.profit || 0, p.qty || 0, (p.stock || 0) - (p.demand || 0));
+      else row.push(null, null, null, null);
+    });
+    if (pf) row.push(pf.impressions || 0, pf.ctr || 0, pf.convRate || 0); else row.push(null, null, null);
+    return row;
+  });
+  return { header, rows, fmts, perfState };
+}
+// 調整紀錄的日期區間（含頭含尾）：起＝最舊一週第一天與最新週起日當月 1 號較早者；迄＝最新週最後一天
+function ins4wAdjRange(list) {
+  const month1 = list[0].from.slice(0, 8) + '01', oldest = list[list.length - 1].from;
+  return { from: oldest < month1 ? oldest : month1, to: list[0].last };
+}
+// 這把 key 是不是這個通路的淨利表調整。逐段比對，不用前綴（「森之旅」不會吃到別的通路、「_growth」不會被當成廣告調整）。
+//   回 null｜{ type:'廣告調整', period:'YYYY/MM|half'｜'' }｜{ type:'商品調整', growth:true }
+function ins4wNoteKey(key, shop) {
+  const p = String(key).split('|');
+  if (p[0] !== 'ec_notes') return null;
+  if (p.length === 2) return p[1] === shop ? { type: '廣告調整', period: '' } : p[1] === shop + '_growth' ? { type: '商品調整', growth: true } : null;
+  return p.length === 4 && p[1] === shop && /^\d{4}\/\d{2}$/.test(p[2]) && /^(first|second|full)$/.test(p[3]) ? { type: '廣告調整', period: `${p[2]}|${p[3]}` } : null;
+}
+function ins4wPeriodText(p) {
+  const m = /^(\d{4}\/\d{2})\|(first|second|full)$/.exec(p || '');
+  return m ? `${m[1]} ${{ first: '上半月', second: '下半月', full: '整月' }[m[2]]}` : '';
+}
+// 調整人：規則同 _insAdjByHtml（只是輸出純文字）
+function ins4wByText(a, resolve) {
+  const nameOf = raw => { const id = resolve ? resolve(raw) : null; return id && id.ok ? id.display + (id.status !== 'active' ? '（已停用）' : '') : raw; };
+  const by = a && typeof a.by === 'string' ? a.by.trim() : '';
+  if (!by) return '';
+  const ed = typeof a.editedBy === 'string' ? a.editedBy.trim() : '';
+  return nameOf(by) + (ed && ed.toLowerCase() !== by.toLowerCase() ? `（${nameOf(ed)} 修改）` : '');
+}
+// 分頁二。沒有日期或日期格式不對的一律不列；undated＝其中期別月份（廣告調整看 key、商品調整看紀錄自己的 period）等於或晚於區間起日當月的筆數，
+//   更早的月份、沒有期別可判斷的不算（都是舊紀錄，不用每次提示）。內容空白的紀錄不列也不算（同工作日誌 collectAdjustments）。
+function ins4wAdjSheet(mem, shop, range, growthPeriodOf, resolve) {
+  const out = []; let undated = 0;
+  Object.keys(mem || {}).forEach(key => {
+    const k = ins4wNoteKey(key, shop), notes = mem[key];
+    if (!k || !notes || typeof notes !== 'object') return;
+    Object.keys(notes).forEach(code => {
+      const v = notes[code];
+      const arr = typeof v === 'string' ? [{ date: '', text: v }] : (v && Array.isArray(v.adjustments) ? v.adjustments : []);
+      arr.forEach(a => {
+        const text = String((a && a.text) || '').trim();
+        if (!text) return;
+        if (!ins4wIsDate(a.date)) {
+          const pm = /^(\d{4}\/\d{2})\|(first|second|full)$/.exec((k.growth ? a.period : k.period) || '');
+          if (pm && pm[1] >= range.from.slice(0, 7)) undated++;
+          return;
+        }
+        if (a.date < range.from || a.date > range.to) return;
+        out.push([code, a.date, k.type, text, ins4wPeriodText(k.growth ? growthPeriodOf(a) : k.period), ins4wByText(a, resolve)]);
+      });
+    });
+  });
+  out.sort((a, b) => ins4wCodeCmp(a[0], b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
+  return { header: ['編號', '日期', '類型', '調整內容', '期別', '調整人'], rows: out, undated };
+}
+function ins4wFileName(shop, newest) {
+  const md = s => s.slice(5).replace('/', '');
+  return `${shop}_洞察表四週_${md(newest.from)}-${md(newest.last)}.xlsx`;
+}
+/* ═══ INS-4W-PURE-END ═══ */
+// 匯出四週資料的狀態：token 每次匯出／切換通路都 +1，等待中的那次看到 token 變了就停（切走再切回來也算切換過）。
+const INS_4W_WAIT_MS = 15000;
+const _ins4w = { busy: false, token: 0 };
+function _ins4wCancel() {
+  if (!_ins4w.busy) return;
+  _ins4w.busy = false; _ins4w.token++;
+  showToast('已切換通路，剛才的匯出已取消', '');
+}
+function _ins4wBtnHtml(weeks) {
+  const has = ins4wHasData(weeks), off = _ins4w.busy || !has;
+  return `<button id="insight-export-4w" class="btn-add" ${off ? 'disabled ' : ''}style="padding:6px 12px;font-size:12px">${_ins4w.busy ? '準備中…' : has ? '⬇ 匯出四週資料' : '此通路尚無洞察表資料'}</button>`;
+}
+// 淨利表調整紀錄到齊了沒：app/profit、舊月份封存、這個通路的商品調整都收到雲端資料才算
+function _ins4wNotesReady(shop) {
+  const yes = f => typeof f === 'function' && f() === true;
+  const route = typeof window.__growthRoute === 'function' ? window.__growthRoute(shop) : '';
+  return yes(window.__profitDocReady) && yes(window.__profitArchivesReady) && (route === 'new' || route === 'old') && typeof window._growthPeriodOf === 'function';
+}
+// 回 'ok'｜'fail'｜'cancel'。總共最多等 INS_4W_WAIT_MS（含載入 profit.js）。
+async function _ins4wPrepare(shop, token) {
+  const end = Date.now() + INS_4W_WAIT_MS;
+  let loaded = false, failed = false;
+  Promise.resolve().then(() => window.__ensureProfit()).then(() => { window.__loadArchiveSubs(); loaded = true; })
+    .catch(e => { failed = true; console.error('[洞察表] 匯出四週資料：淨利表載入失敗', e); });
+  for (;;) {
+    await new Promise(r => setTimeout(r, 100));
+    if (_ins4w.token !== token) return 'cancel';
+    if (failed) return 'fail';
+    if (loaded && _ins4wNotesReady(shop)) return 'ok';
+    if (Date.now() >= end) return 'fail';
+  }
+}
 /* ═══ INS-READY-PURE-BEGIN ═══ */
 // 開站加速塊 1：洞察表還沒載入完成（或讀取失敗）時，上傳／清除一律擋下的原句。
 //   state：window.__insightShopState（null＝沒用雲端，一律放行）；shops：要檢查的通路。回 null＝放行。failed 優先於 loading。
