@@ -1277,15 +1277,20 @@ function qRender() {
     + (opts.length ? `<div class="small" style="margin-top:8px">這個商品過去下過的規格（點一下＝選這個並確定）：</div><div class="q-opts">${opts.map((o, k) => `<button class="q-opt${o[0] === r.spec ? ' cur' : ''}" data-spec="${esc(o[0])}">${k < 9 ? `<kbd>${k + 1}</kbd>` : ''}${esc(o[0])}<small>下過 ${o[1]} 次｜最近 ${esc(o[2])}${o[3] ? '｜¥' + esc(o[3]) : ''}</small></button>`).join('')}</div>${opts.length > 1 ? `<div style="margin-top:6px"><button class="q-opt" data-act="mix" style="border-color:#7c3aed"><kbd>A</kbd>🎲 隨機款：上面 ${opts.length} 個規格<b>平均分配</b>叫貨數<small>例：叫 40 個 → 每個規格 ${Math.floor(40 / opts.length)} 個左右</small></button></div>` : ''}` : `<div class="small muted" style="margin:8px 0">（這個商品近三個月沒有下單紀錄）</div>`)
     + `<div class="row small" style="gap:6px;margin-top:6px;align-items:center"><span class="muted">或自己輸入：</span><input id="qSpecIn" class="qSpecIn" placeholder="規格1（例：红色）" style="flex:1;min-width:150px"><input id="qSpecIn2" class="qSpecIn" placeholder="規格2（例：M，沒有就空白）" style="flex:1;min-width:150px"><span class="muted">按 Enter 存</span></div>`
     + `<div class="row small" style="gap:8px;margin-top:8px;align-items:center"><b>1688 一包幾個</b><input id="qPackIn" type="number" min="1" step="1" value="${r.pack || 1}" style="width:70px;text-align:center">${packHint(r.spec) && packHint(r.spec) !== (r.pack || 1) ? `<button class="sm" data-act="packhint" data-n="${packHint(r.spec)}" title="規格寫著 ${packHint(r.spec)} 個">規格寫 ${packHint(r.spec)} 個 → 填 ${packHint(r.spec)}</button>` : ''}<span class="muted">賣家一份裝幾個就填幾（例：6 個一包填 6）。下單時叫貨數會自動除以這個數換成包數。<b>改了會套用到「${esc(r.name)}」全部 ${(Q.all || []).filter(x => x.name === r.name).length} 個品項</b></span></div>`
-    + (sib.length ? `<div class="small" style="margin-top:10px">同商品、同顏色的其他尺寸（下單方式一樣：<b>改 1688 連結時</b>，打勾的會一起換成新連結；<b>規格不會一起改</b>，每個尺寸各自確認；一包幾個會自動套用同商品全部品項）：</div><div class="q-sib" style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px">${sib.map(s => `<label class="small"><input type="checkbox" class="qSib" value="${esc(s.bc)}"> ${esc(s.bc)} <b>${esc(s.size || '—')}</b> <span class="muted">${esc(s.status)}${s.pack > 1 ? '｜一包' + s.pack : ''}</span></label>`).join('')}</div>` : '')
+    + (sib.length ? `<div class="small" style="margin-top:10px">同商品、同顏色的其他尺寸（下單方式一樣：<b>改 1688 連結時</b>，打勾的會一起換成新連結；<b>規格不會一起改</b>，每個尺寸各自確認；改一包幾個時會先問要不要套用同款其他品項）：</div><div class="q-sib" style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px">${sib.map(s => `<label class="small"><input type="checkbox" class="qSib" value="${esc(s.bc)}"> ${esc(s.bc)} <b>${esc(s.size || '—')}</b> <span class="muted">${esc(s.status)}${s.pack > 1 ? '｜一包' + s.pack : ''}</span></label>`).join('')}</div>` : '')
     + `<div class="q-btns">${r.spec ? `<button class="ok" data-act="ok">✓ 對，確定 <kbd>Y</kbd></button>` : (r.link ? `<button class="ok" data-act="nospec" title="1688 商品頁上沒有顏色、尺寸等規格可以選（只有一種）">✓ 這個商品沒有規格，確定</button>` : '')}<button class="no" data-act="no">✗ 都不對（改成無對照） <kbd>N</kbd></button><button data-act="skip">跳過 <kbd>→</kbd></button><button data-act="back">← 上一筆</button></div>`;
   if (opts.length > 1) box.insertAdjacentHTML('beforeend', `<div class="small" style="margin-top:10px;border-top:1px dashed #cbd5e1;padding-top:8px"><b>多選：</b>勾選要一起下的規格（例：三件套＋密封蓋子），按「多選」＝叫貨數平均分到勾選的規格（隨機款）；按「組合」＝每個勾選的規格都下全部數量（例：三件套＋密封蓋子＝一組四件套）</div><div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin:6px 0">${opts.map(o => `<label class="small"><input type="checkbox" class="qMulti" value="${esc(o[0])}"> ${esc(o[0])}</label>`).join('')}</div><div class="q-btns"><button class="ok" data-act="multi">✓ 確定勾選的（多選，數量平均分）</button> <button class="ok" data-act="combo">✓ 組合（每個都下全部數量）</button></div>`);
   document.getElementById('qKeys').innerHTML = `<kbd>Y</kbd>或<kbd>Enter</kbd>建議正確　<kbd>1</kbd>～<kbd>9</kbd>選過去下過的規格　<kbd>A</kbd>隨機款平均　<kbd>N</kbd>都不對　<kbd>O</kbd>開商品頁　<kbd>→</kbd>跳過　<kbd>←</kbd>上一筆　<kbd>Esc</kbd>關閉`;
 }
-// 一包幾件以「商品名稱」為單位：改一個，同名稱的全部品項（不同顏色、尺寸）一起改
+// 一包幾件：改一個時，同名稱、同款式的其他品項「先問再改」（12/24：同款裡可能有的 5 入裝、有的單賣，例：免洗襪壓縮款的彩色 5 色裝和單色一雙裝）
 function curName(bc) { const i = INV && INV.items.find(x => x.bc === bc); return i ? i.name : ((NAMES[bc] || [])[0] || bc); }
 function sameNameBcs(bc, all) { const rs = all || masterRows(); const me = rs.find(x => x.bc === bc); if (!me || !me.name) return []; return rs.filter(x => x.bc !== bc && x.name === me.name && String(x.style || "") === String(me.style || "")).map(x => x.bc); }
-async function packAll(bc, pack, all, skip) { const sk = new Set(skip || []); const bcs = sameNameBcs(bc, all).filter(b => !sk.has(b) && packOf(b) !== Number(pack)); for (const b of bcs) await saveEdit(b, { pack: String(pack) }); return bcs; }
+async function packAll(bc, pack, all, skip) {
+  const sk = new Set(skip || []); const bcs = sameNameBcs(bc, all).filter(b => !sk.has(b) && packOf(b) !== Number(pack)); if (!bcs.length) return [];
+  const rs = all || masterRows(), line = b => { const x = rs.find(y => y.bc === b) || {}; return `• ${b} ${x.size || ''}（現在一包 ${packOf(b)}）`; };
+  if (!confirm(`${bc} 已改成一包 ${pack} 件。\n\n「${curName(bc)}」同款還有 ${bcs.length} 項不是 ${pack}：\n${bcs.slice(0, 15).map(line).join('\n')}${bcs.length > 15 ? `\n…還有 ${bcs.length - 15} 項` : ''}\n\n要一起改成一包 ${pack} 件嗎？\n確定＝全部一起改　取消＝只改 ${bc} 這一項`)) return [];
+  for (const b of bcs) await saveEdit(b, { pack: String(pack) }); return bcs;
+}
 // 規格文字裡的一包數量（例：「（单包）6只」「10个装」「5入」）；隨機款取第一個規格
 function packHint(spec) { const m = String(spec || '').split(/[＋＆](?![^（(【]*[）)】])/)[0].match(/(\d{1,4})\s*(只|个|個|入|条|條|双|雙|片|支|粒|枚|件)(?!\s*[\/／]?\s*[厘公毫]?米)/); const n = m ? parseInt(m[1], 10) : 0; return n > 1 && n <= 500 ? n : 0; }
 // 隨機款：所有下過的規格用「 ＋ 」串起來存；產生 1688 下單檔時，叫貨數會平均拆到每個規格
@@ -1333,7 +1338,7 @@ async function qSave(fields, label) {
     }
     await saveEdit(r.bc, f);
     // 同商品同顏色的其他尺寸：用同一個規格（Y＝沿用這筆的建議規格）
-    // 規格每個尺寸不同，不再一起改；其他尺寸只在「改連結」時一起換，一包幾個由 packAll 套用同名稱全部品項
+    // 規格每個尺寸不同，不再一起改；其他尺寸只在「改連結」時一起換，一包幾個由 packAll 先問再套用到同名稱、同款式的品項
     const sibs = [];
     if (f.pack) { const more = await packAll(r.bc, f.pack, Q.all, sibs); if (more.length) extra.push(`同商品其他 ${more.length} 個品項也改成一包 ${f.pack}`); }
     if (sibs.length) { const s = new Set(sibs); Q.list = Q.list.filter((x, k) => k <= Q.i || !s.has(x.bc)); extra.push(`另外 ${sibs.length} 個尺寸一起改：${sibs.join('、')}`); }
