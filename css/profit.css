@@ -2695,3 +2695,20 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .shp-ov-chart-note{margin-bottom:10px;font-size:12px;color:var(--warn);}
 .shp-ov-storeads{font-size:12px;line-height:1.6;color:var(--text-muted);}
 @media (max-width:720px){ .shp-ov-right{position:relative;margin-left:0;} .shp-ov-info{position:static;} .shp-ov-info-pop{left:0;right:0;width:auto;} }   /* 窄螢幕：說明框對齊整行口徑文字，不超出畫面 */
+
+/* #622 上傳原始檔保存：上傳視窗底部一行＋設定上傳碼視窗 */
+.upm-raw-note{font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.upm-raw-note:empty{display:none;}
+.upm-raw-note.is-fail{color:var(--danger);}
+.upm-raw-btn{background:none;border:none;padding:0;font-size:12px;font-weight:600;color:var(--primary);cursor:pointer;text-decoration:underline;}
+.raw-code-ov{z-index:3000;}
+.raw-code-modal{width:420px;}
+.raw-code-body{padding:20px;display:flex;flex-direction:column;gap:12px;font-size:13px;color:var(--text);}
+.raw-code-input{padding:8px 12px;border:1px solid var(--border);border-radius:8px;font-size:14px;}
+.raw-code-msg{min-height:18px;font-size:12px;color:var(--danger);}
+.raw-code-ftr{display:flex;justify-content:flex-end;}
+/* 「只保存原始檔」期間不符的確認視窗：外框沿用 .mm-delg-* */
+.raw-period-list{list-style:none;margin:0;padding:8px 12px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);display:flex;flex-direction:column;gap:8px;}
+.raw-period-list li{display:flex;flex-direction:column;overflow-wrap:anywhere;}
+.raw-period-list b{color:var(--danger);}
+.raw-period-unknown{margin:8px 0 0;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;}
