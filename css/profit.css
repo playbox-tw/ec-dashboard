@@ -2711,4 +2711,5 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .raw-period-list{list-style:none;margin:0;padding:8px 12px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);display:flex;flex-direction:column;gap:8px;}
 .raw-period-list li{display:flex;flex-direction:column;overflow-wrap:anywhere;}
 .raw-period-list b{color:var(--danger);}
+.raw-period-list small{margin-top:2px;font-size:12px;color:var(--text);}
 .raw-period-unknown{margin:8px 0 0;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;}

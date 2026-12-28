@@ -1103,6 +1103,8 @@ Object.assign(App, {
 
     // 上傳前二次確認：顯示檔名 + 目標位置，使用者按「確認寫入」才會真的處理
     const confirmUpload = (cardLabel, file, input, noteHtml) => new Promise((resolve) => {
+      // 視窗一開就清空：點背景關掉不會走 onCancel，沒清的話再選同一份檔不會觸發 change（#625）。file 已經拿在手上，清了不影響後面讀取。
+      if (input) input.value = '';
       const size = file && file.size ? `${(file.size / 1024).toFixed(0)} KB` : '';
       this.openModal({
         title: '📥 確認寫入',
@@ -1123,11 +1125,7 @@ Object.assign(App, {
         saveLabel: '確認寫入',
         cancelLabel: '取消',
         onSave: () => { resolve(true); return true; },
-        onCancel: () => {
-          // 取消時清空 input.value，使用者可以重新挑同一份檔案
-          if (input) input.value = '';
-          resolve(false);
-        },
+        onCancel: () => resolve(false),
       });
     });
 
