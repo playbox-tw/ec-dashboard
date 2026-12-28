@@ -6219,14 +6219,22 @@ function rawUpPeriodRange(month,half){
   const [y,m]=month.split('/').map(Number), last=new Date(y,m,0).getDate();
   return {from:month+'/'+(half==='second'?'16':'01'),to:month+'/'+(half==='first'?'15':String(last))};
 }
+// 'YYYY/MM/DD' 的隔天（跨月、跨年照日曆）
+function rawUpNextDay(d){
+  const [y,m,dd]=d.split('/').map(Number), t=new Date(y,m-1,dd+1), z=n=>String(n).padStart(2,'0');
+  return t.getFullYear()+'/'+z(t.getMonth()+1)+'/'+z(t.getDate());
+}
 // 「只保存原始檔」前的期間檢查：只比莫筆克、蝦皮廣告（其他檔沒有記期間）。
-//   bad＝起訖日跟選的期別不同；unknown＝看不出期間的檔名（不擋，只在確認視窗裡列出來）
+//   莫筆克的訖日是當天 0 點、不含當天：上半月要寫 12/01~12/16 才完整，所以訖日只能是期末隔天；寫期末＝少一天，也算不符（#626）。
+//   蝦皮廣告的訖日含當天，只能是期末。
+//   bad＝起訖日跟選的期別不同（note＝莫筆克才有的說明，不然訖日寫期末時跟選的期別看起來一樣）；unknown＝看不出期間的檔名（不擋，只在確認視窗裡列出來）
 function rawUpPeriodCheck(slots,month,half){
-  const want=rawUpPeriodRange(month,half), bad=[], unknown=[];
+  const want=rawUpPeriodRange(month,half), next=rawUpNextDay(want.to), bad=[], unknown=[];
   slots.forEach(x=>{
     const m=x.slot==='salesRanking'||x.slot==='adsReport'?/^(\d{4}\/\d{2}\/\d{2})\D+(\d{4}\/\d{2}\/\d{2})$/.exec(x.period||''):null;
+    const mobic=x.slot==='salesRanking';
     if(!m) unknown.push(x.src.name);
-    else if(m[1]!==want.from||m[2]!==want.to) bad.push({name:x.src.name,from:m[1],to:m[2]});
+    else if(m[1]!==want.from||m[2]!==(mobic?next:want.to)) bad.push({name:x.src.name,from:m[1],to:m[2],note:mobic?'莫筆克的結束日不含當天，這一期要選到 '+next+' 才完整。':''});
   });
   return {want,bad,unknown};
 }
@@ -6284,7 +6292,7 @@ function _rawUpConfirmPeriod(shop,month,half,chk){
       <div class="mm-delg-head"><h3 id="raw-period-title">⚠ 檔案期間跟選的期別不同</h3><button type="button" class="mm-delg-x" data-act="x" aria-label="關閉（等於取消）">✕</button></div>
       <div class="mm-delg-body">
         <p class="mm-delg-msg">要存到：<b>${e(shop)}｜${e(month)} ${halfName}</b>（${chk.want.from} – ${chk.want.to}）</p>
-        <ul class="raw-period-list">${chk.bad.map(x=>`<li><span>${e(x.name)}</span><b>檔案期間 ${x.from} – ${x.to}</b></li>`).join('')}</ul>
+        <ul class="raw-period-list">${chk.bad.map(x=>`<li><span>${e(x.name)}</span><b>檔案期間 ${x.from} – ${x.to}</b>${x.note?`<small>${e(x.note)}</small>`:''}</li>`).join('')}</ul>
         ${chk.unknown.length?`<p class="raw-period-unknown">看不出期間：${chk.unknown.map(e).join('、')}</p>`:''}
         <p class="mm-delg-hint">選錯期別的話請按「取消」，已選的檔案會留著，改好期別再按一次。</p>
       </div>

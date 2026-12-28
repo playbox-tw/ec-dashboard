@@ -21,16 +21,32 @@ eq(P.rawUpSlots({ rawMobic: [] }, {}), [], '沒有原始檔就沒有');
 // ── 「只保存原始檔」的期間檢查 ──
 const SL = (mob, ads, more = []) => [...(mob === null ? [] : [{ slot: 'salesRanking', src: { name: 'm.xlsx' }, period: mob }]), ...(ads === null ? [] : [{ slot: 'adsReport', src: { name: 'a.csv' }, period: ads }]), ...more];
 const per = (a, b) => a + ' – ' + b, chk = (s, m, h) => { const r = P.rawUpPeriodCheck(s, m, h); return [r.bad.map(x => x.name + ' ' + x.from + '~' + x.to), r.unknown]; };
+// H1／H2／FL＝蝦皮廣告的寫法（訖日含當天）；M1／M2／MF＝莫筆克的寫法（訖日不含當天，寫期末隔天，#626）
 const H1 = per('2026/12/01', '2026/12/15'), H2 = per('2026/12/16', '2026/12/31'), FL = per('2026/12/01', '2026/12/31');
-eq(chk(SL(H1, H1), '2026/12', 'first'), [[], []], '期間：上半月相符'); eq(chk(SL(H2, H2), '2026/12', 'second'), [[], []], '期間：下半月相符（12 月底 31）'); eq(chk(SL(FL, FL), '2026/12', 'full'), [[], []], '期間：整月相符');
-eq(chk(SL(H1, H1), '2026/11', 'first'), [['m.xlsx 2026/12/01~2026/12/15', 'a.csv 2026/12/01~2026/12/15'], []], '期間：月份不同'); eq(chk(SL(H1, H1), '2025/12', 'first')[0].length, 2, '期間：年份不同');
-eq(chk(SL(H2, H2), '2026/12', 'first')[0].length, 2, '期間：期別不同（下半檔存上半）'); eq(chk(SL(FL, FL), '2026/12', 'first')[0].length, 2, '期間：起日同、訖日不同也算不符'); eq(chk(SL(FL, FL), '2026/12', 'second')[0].length, 2, '期間：訖日同、起日不同也算不符'); eq(chk(SL(H1, H2), '2026/12', 'full')[0].length, 2, '期間：半月檔存整月');
+const M1 = per('2026/12/01', '2026/12/16'), M2 = per('2026/12/16', '2027/01/01'), MF = per('2026/12/01', '2027/01/01');
+eq(chk(SL(M1, H1), '2026/12', 'first'), [[], []], '期間：上半月相符'); eq(chk(SL(M2, H2), '2026/12', 'second'), [[], []], '期間：下半月相符（12 月底 31、跨年）'); eq(chk(SL(MF, FL), '2026/12', 'full'), [[], []], '期間：整月相符');
+eq(chk(SL(M1, H1), '2026/11', 'first'), [['m.xlsx 2026/12/01~2026/12/16', 'a.csv 2026/12/01~2026/12/15'], []], '期間：月份不同'); eq(chk(SL(M1, H1), '2025/12', 'first')[0].length, 2, '期間：年份不同');
+eq(chk(SL(M2, H2), '2026/12', 'first')[0].length, 2, '期間：期別不同（下半檔存上半）'); eq(chk(SL(MF, FL), '2026/12', 'first')[0].length, 2, '期間：起日同、訖日不同也算不符'); eq(chk(SL(MF, FL), '2026/12', 'second')[0].length, 2, '期間：訖日同、起日不同也算不符'); eq(chk(SL(M1, H2), '2026/12', 'full')[0].length, 2, '期間：半月檔存整月');
 eq([['2026/02', 'second'], ['2028/02', 'full'], ['2026/11', 'second'], ['2026/12', 'full']].map(a => P.rawUpPeriodRange(...a)).map(r => r.from + '~' + r.to), ['2026/02/16~2026/02/28', '2028/02/01~2028/02/29', '2026/11/16~2026/11/30', '2026/12/01~2026/12/31'], '期間：月底照實際月份（2 月、閏年、小月、12 月）');
-eq(chk(SL(per('2026/02/16', '2026/02/28'), null), '2026/02', 'second'), [[], []], '期間：2 月下半相符'); eq(chk(SL(per('2026/02/01', '2026/02/27'), null), '2026/02', 'full')[0].length, 1, '期間：2 月少一天不符');
+eq(chk(SL(per('2026/02/16', '2026/03/01'), per('2026/02/16', '2026/02/28')), '2026/02', 'second'), [[], []], '期間：2 月下半相符'); eq(chk(SL(null, per('2026/02/01', '2026/02/27')), '2026/02', 'full')[0].length, 1, '期間：2 月廣告少一天不符');
 eq(chk(SL('', ''), '2026/12', 'first'), [[], ['m.xlsx', 'a.csv']], '期間：空白不擋、列為看不出期間'); eq(chk([], '2026/12', 'first'), [[], []], '期間：沒有檔案');
-eq(chk(SL(H1, H2), '2026/12', 'first'), [['a.csv 2026/12/16~2026/12/31'], []], '期間：只有廣告不符'); eq(chk(SL(H2, H1), '2026/12', 'first'), [['m.xlsx 2026/12/16~2026/12/31'], []], '期間：只有莫筆克不符'); eq(chk(SL(H2, ''), '2026/12', 'first'), [['m.xlsx 2026/12/16~2026/12/31'], ['a.csv']], '期間：一個不符、一個看不出');
-eq(chk(SL(H1, null, ['productList', 'selectionAds', 'groupAds-1'].map(slot => ({ slot, src: { name: slot }, period: H2 }))), '2026/12', 'first'), [[], ['productList', 'selectionAds', 'groupAds-1']], '期間：商品清單、選品、群組不比對');
-eq(chk(SL((new Function(cut('function _fmtPeriodRange(', '\n}\n') + '\n}\nreturn _fmtPeriodRange;')())('20261216', '20261231'), null), '2026/12', 'second'), [[], []], '期間：跟 _fmtPeriodRange 的實際格式對得上');
+eq(chk(SL(M1, H2), '2026/12', 'first'), [['a.csv 2026/12/16~2026/12/31'], []], '期間：只有廣告不符'); eq(chk(SL(M2, H1), '2026/12', 'first'), [['m.xlsx 2026/12/16~2027/01/01'], []], '期間：只有莫筆克不符'); eq(chk(SL(M2, ''), '2026/12', 'first'), [['m.xlsx 2026/12/16~2027/01/01'], ['a.csv']], '期間：一個不符、一個看不出');
+eq(chk(SL(M1, null, ['productList', 'selectionAds', 'groupAds-1'].map(slot => ({ slot, src: { name: slot }, period: H2 }))), '2026/12', 'first'), [[], ['productList', 'selectionAds', 'groupAds-1']], '期間：商品清單、選品、群組不比對');
+eq(chk(SL((new Function(cut('function _fmtPeriodRange(', '\n}\n') + '\n}\nreturn _fmtPeriodRange;')())('20261216', '20270101'), null), '2026/12', 'second'), [[], []], '期間：跟 _fmtPeriodRange 的實際格式對得上');
+// #626：莫筆克訖日不含當天，只有期末隔天算相符；蝦皮廣告含當天，只有期末算相符
+[['2026/12/01', '2026/12/16', '2026/12', 'first'], ['2026/12/16', '2027/01/01', '2026/12', 'second'], ['2026/12/01', '2027/01/01', '2026/12', 'full'], ['2026/11/16', '2026/12/01', '2026/11', 'second'], ['2028/02/01', '2028/03/01', '2028/02', 'full']].forEach(([a, b, m, h]) => {
+  eq(chk(SL(per(a, b), null), m, h), [[], []], '期間：莫筆克訖日是期末隔天算相符 ' + a + '~' + b);
+  eq(chk(SL(null, per(a, b)), m, h)[0].length, 1, '期間：蝦皮廣告訖日是期末隔天仍算不符 ' + a + '~' + b);
+});
+eq([['2026/12/01', '2026/12/14'], ['2026/12/01', '2026/12/17'], ['2026/12/02', '2026/12/16'], ['2026/11/01', '2026/11/16'], ['2026/12/16', '2027/01/01']].map(a => chk(SL(per(...a), null), '2026/12', 'first')[0].length), [1, 1, 1, 1, 1], '期間：莫筆克其他日期仍算不符');
+eq(chk(SL(per('2026/12/16', '2027/01/01'), null), '2026/12', 'full')[0].length, 1, '期間：莫筆克訖日對、起日不同仍算不符');
+// 莫筆克訖日寫期末＝少一天：要列入 bad，說明寫期末隔天；同樣的日期給蝦皮廣告是相符
+[['上半月', '2026/12/01', '2026/12/15', '2026/12', 'first', '2026/12/16'], ['下半月', '2026/11/16', '2026/11/30', '2026/11', 'second', '2026/12/01'], ['整月', '2026/10/01', '2026/10/31', '2026/10', 'full', '2026/11/01'], ['2 月', '2026/02/16', '2026/02/28', '2026/02', 'second', '2026/03/01'], ['閏年', '2028/02/01', '2028/02/29', '2028/02', 'full', '2028/03/01'], ['12 月跨年（下半月）', '2026/12/16', '2026/12/31', '2026/12', 'second', '2027/01/01'], ['12 月跨年（整月）', '2026/12/01', '2026/12/31', '2026/12', 'full', '2027/01/01']].forEach(([n, a, b, m, h, next]) => {
+  eq(P.rawUpPeriodCheck(SL(per(a, b), null), m, h).bad, [{ name: 'm.xlsx', from: a, to: b, note: '莫筆克的結束日不含當天，這一期要選到 ' + next + ' 才完整。' }], '期間：莫筆克訖日寫期末要列入 bad、說明寫隔天（' + n + '）');
+  eq(chk(SL(null, per(a, b)), m, h), [[], []], '期間：蝦皮廣告訖日寫期末仍相符（' + n + '）');
+});
+eq(P.rawUpPeriodCheck(SL(M2, H2), '2026/12', 'first').bad.map(x => x.note), ['莫筆克的結束日不含當天，這一期要選到 2026/12/16 才完整。', ''], '期間：兩個都不符時只有莫筆克那筆有說明');
+eq(P.rawUpPeriodCheck(SL(M1, H2), '2026/12', 'first').bad.map(x => x.note), [''], '期間：只有廣告不符時沒有說明');
 const gen = cut('function _doGenerateRun(shop){', '// ══════ #622');
 ok(!/rawUpPeriodCheck|_rawUpConfirmPeriod|_rawUpSaveOnly/.test(gen) && gen.includes('_rawUpAfterGenerate('), '「產生報表」沒有接期間檢查'); ok(!/rawUpPeriodCheck|_rawUpConfirmPeriod/.test(cut('function _rawUpAfterGenerate(', '// 補存以前的期別用')), '自動保存沒有接期間檢查');
 // repo 公開：上傳碼、金鑰不可以寫死；原始檔不可以進 Firestore
