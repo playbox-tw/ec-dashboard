@@ -9,7 +9,7 @@ const between = (src, a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i)
 const block = n => between(mk, `/* ═══ ${n}-BEGIN`, `/* ═══ ${n}-END ═══ */`);
 const warns = [];
 const P = new Function('console', [block('INS-WP-PURE'), block('INS-4W-PURE'), block('INS-SLIM-PURE'), block('INS-DOC-CAP-PURE'), between(mk, 'const INS_CLEAR_PIECES', '\n}\n')].join('\n')
-  + '\nreturn { insWpPack, insWpUnpack, insWpGuess, insWpFilePeriod, insWpPerfPeriod, insWpKeepPerf, insWpSalesPlan, insWpPerfPlan, insWpPerfApply, insWpDropPack, insWpClearNote, ins4wWeeks, ins4wDataSheet, _insWeeksStripCost, _insClearPiecePlan, insDocCapCheckAll, _insUploadErrMsg, _insStopErr };')({ warn: m => warns.push(m) });
+  + '\nreturn { insWpPack, insWpUnpack, insWpGuess, insWpFilePeriod, insWpPerfPeriod, insWpKeepPerf, insWpSalesPlan, insWpPerfPlan, insWpPerfApply, insWpDropPack, insWpClearNote, insWpShopCheck, ins4wWeeks, ins4wDataSheet, _insWeeksStripCost, _insClearPiecePlan, insDocCapCheckAll, _insUploadErrMsg, _insStopErr };')({ warn: m => warns.push(m) });
 const M = new Function(between(fb, '// PROFIT_DOC_MEASURE_BEGIN', '// PROFIT_DOC_MEASURE_END') + '\nreturn { profitDocMeasure };')();
 let n = 0; const eq = (a, b, m) => { assert.deepStrictEqual(a, b, m); n++; };
 const fz = o => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(fz); } return o; };
@@ -146,10 +146,24 @@ const sheet = (ws, pf) => P.ins4wDataSheet(P.ins4wWeeks(fz(ws)), master, fz(pf),
   eq([[w], [p], [w, p]].map(c => !!P.insDocCapCheckAll(c, (...a) => ({ bytes: meas(...a).bytes, limit: lim }), 1).blocked), [false, false, true], '分開量都過、合起來超過 ⇒ 擋');
   eq(P.insDocCapCheckAll([w, p], () => null, 0.95).unmeasured.length, 2, '量不到 ⇒ 放行（同單筆）'); }
 
+// ── 傳錯通路檢查（2026-12-28）──
+{ const ms = (from, len) => ({ byCode: Object.fromEntries(Array.from({ length: len }, (_, i) => ['C' + (from + i), { id: i % 2 ? from + i : ' ' + (from + i) + ' ' }])) });   // id 有數字、有前後空白
+  const M4 = fz({ 玩樂: ms(1000, 100), 好麻吉: ms(2000, 100), 森之旅: ms(3000, 100), 維克: ms(4000, 100) });
+  const ids = (from, len) => Array.from({ length: len }, (_, i) => String(from + i)), ck = (x, m, s) => { const r = P.insWpShopCheck(fz(x), m, s); return [r.kind, r.pct, r.other]; };
+  eq(ck(ids(4000, 100), M4, '維克'), ['ok', 100, ''], '對的檔'); eq(ck([...ids(4000, 90), ...ids(9000, 10)], M4, '維克'), ['ok', 90, ''], '有新商品母表還沒有 ⇒ 照樣通過');
+  eq(ck(ids(1000, 100), M4, '維克'), ['block', 0, '玩樂'], '12/28 的情況：玩樂的檔傳到維克 ⇒ 擋下並講出是玩樂');
+  for (const [s, f] of [['玩樂', 1000], ['好麻吉', 2000], ['森之旅', 3000], ['維克', 4000]]) for (const t of Object.keys(M4)) eq(ck(ids(f, 100), M4, t), t === s ? ['ok', 100, ''] : ['block', 0, s], `${s} 的檔傳到 ${t}`);
+  eq(ck([...ids(4000, 50), ...ids(9000, 50)], M4, '維克'), ['ok', 50, ''], '剛好一半 ⇒ 通過'); eq(ck([...ids(4000, 49), ...ids(9000, 51)], M4, '維克'), ['warn', 49, ''], '不到一半、也不像別家 ⇒ 標紅，可以繼續');
+  eq(ck(ids(9000, 100), M4, '維克'), ['warn', 0, ''], '四家都對不起來 ⇒ 標紅');
+  eq(ck(ids(1000, 100), { 玩樂: null, 維克: M4.維克 }, '維克'), ['warn', 0, ''], '別家母表還沒載入 ⇒ 說不出是哪家，仍然標紅'); eq(ck(ids(4000, 100), { 維克: null, 玩樂: M4.玩樂 }, '維克'), ['none', null, ''], '這家還沒有母表 ⇒ 不擋不標');
+  eq(ck(ids(1000, 100), { 維克: { byCode: {} }, 玩樂: M4.玩樂 }, '維克'), ['block', null, '玩樂'], '這家母表是空的、但確定是別家 ⇒ 擋下'); eq(ck([], M4, '維克'), ['none', null, ''], '沒有商品');
+  const b = P.insWpShopCheck(ids(1000, 100), M4, '維克').text; eq(b.includes('「玩樂」的檔案') && b.includes('「維克」') && b.includes('沒有寫入'), true, '訊息講清楚是哪家、有沒有寫入'); }
+
 // ── 接線 ──
 { const s = between(mk, "const perfInput = document.getElementById('insight-perf-upload');", '    // 整月商品表現（健檢用）');
   const at = x => { const i = s.indexOf(x); assert.ok(i >= 0, '找不到 ' + x); return i; };
   eq(at("plan.kind === 'block'") < at('confirmUpload(') && at('沒有讀到任何商品') < at('_insDocCapGuardAll(writes)') && at('_insDocCapGuardAll(writes)') < at('Store.set(w.key, w.value)'), true, '擋下在確認前、0 筆與上限在寫入前');
+  eq(at('insWpShopCheck(') < at("check.kind === 'block'") && at("check.kind === 'block'") < at('confirmUpload(') && at('confirmUpload(') < at('Store.set(w.key'), true, '通路檢查在確認視窗與寫入之前');
   eq((s.match(/Store\.set\(/g) || []).length, 1, '只有一個寫入點');
   eq(/insWpSalesPlan\(Store\.get\(sKey\('weeks'\)/.test(mk) && /INSIGHT_SHOPS, Store\.get\(k2\('perf'\), null\)\)/.test(mk), true, '銷售上傳、清除都接上');
   eq(/Store\.|document\.|Date\.now|localStorage/.test(block('INS-WP-PURE').replace(/\/\/.*$/gm, '')), false, '純函式不碰 Store／DOM／時間'); }

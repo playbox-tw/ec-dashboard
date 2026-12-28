@@ -1251,12 +1251,34 @@ Object.assign(App, {
         const planNow = () => insWpPerfPlan(Store.get(sKey('weeks'), []) || [], Store.get(sKey('perf'), null), period);
         const plan = planNow();
         if (plan.kind === 'block') { showToast(plan.text, 'error', 10000); perfInput.value = ''; return; }
-        const ok = await confirmUpload(`${currentShop} · 商品表現（蝦皮）`, file, perfInput, _insWpPlanHtml(plan));
+        // 先讀檔、比對是不是這個通路的（規則在 INS-WP-PURE insWpShopCheck）：確定是別家的直接擋下，看不出是哪家的在確認視窗標紅
+        showUploadingOverlay('insight-perf-upload');
+        let result, check;
+        try {
+          result = await this.parseInsightPerfExcel(file);
+          if (!Object.keys(result.byShopeeId).length) throw _insStopErr('這份檔案沒有讀到任何商品，沒有寫入');
+          const masters = {};
+          INSIGHT_SHOPS.forEach(s => { masters[s] = Store.get(`ec.insight_${s}_master`, null); });
+          check = insWpShopCheck(Object.keys(result.byShopeeId), masters, currentShop);
+          // 用要按掉的視窗，不用幾秒就消失的 toast：2026-12-28 傳錯通路時畫面只是空白，被當成系統壞掉
+          if (check.kind === 'block') {
+            perfInput.value = '';
+            this.showAlertModal({ title: '傳錯通路，沒有寫入', message: check.text, detail: `檔名：${file.name}`, kind: 'error' });
+            return;
+          }
+        } catch (err) {
+          console.error(err);
+          showToast(_insUploadErrMsg(err), 'error', 10000);
+          perfInput.value = '';
+          return;
+        } finally {
+          hideUploadingOverlay('insight-perf-upload');
+        }
+        const warnHtml = check.kind === 'warn' ? `<div class="ins-pm-warn ins-wp-shop-warn">${escapeHtml(check.text)}</div>` : '';
+        const ok = await confirmUpload(`${currentShop} · 商品表現（蝦皮）`, file, perfInput, warnHtml + _insWpPlanHtml(plan));
         if (!ok) return;
         showUploadingOverlay('insight-perf-upload');
         try {
-          const result = await this.parseInsightPerfExcel(file);
-          if (!Object.keys(result.byShopeeId).length) throw _insStopErr('這份檔案沒有讀到任何商品，沒有寫入');
           _insReadyGate([currentShop]);   // 🛡 洞察表要載入完成
           if (JSON.stringify(planNow()) !== JSON.stringify(plan)) throw _insStopErr('確認的時候雲端資料剛好有更新，這次沒有寫入，請再上傳一次');
           const perfValue = {
@@ -2976,6 +2998,21 @@ function insWpClearNote(piece, weeks, perf) {
   if (piece === 'perf') return insWpDropPack(ws, perf) ? `${insWpLabel(p)} 這一週保存的曝光、點擊率、轉換率也會一起清掉，其他週不動。` : '只清目前畫面用的這一份，各週保存的曝光、點擊率、轉換率不動。';
   const w = ws[{ sales: 0, salesPrev: 1, salesPrevPrev: 2 }[piece]];
   return w && w.perfPack ? '這一週保存的曝光、點擊率、轉換率也會一起清掉。' : '';
+}
+// 每週商品表現是不是這個通路的檔：拿檔案的商品 ID 跟四家母表比。masters＝{ 通路: 母表 }，還沒載入的給 null（那家就不比）。
+//   2026-12-28 正式資料實測：對的檔重疊 89～95%，傳錯通路 0～0.1% ⇒ 門檻 50%。回 { kind, pct, other, text }：
+//   ok＝對　block＝不是這家、確定是別家的（other）　warn＝跟這家對不起來，也看不出是哪家　none＝這家還沒有母表，無法比
+function insWpShopCheck(ids, masters, shop) {
+  const rate = m => {
+    const own = new Set(Object.values((m && m.byCode) || {}).map(v => String((v && v.id) || '').trim()).filter(Boolean));
+    return own.size && ids.length ? ids.filter(id => own.has(String(id))).length / ids.length : null;
+  };
+  const mine = rate(masters[shop]), pct = mine === null ? null : Math.round(mine * 100);
+  if (mine !== null && mine >= 0.5) return { kind: 'ok', pct, other: '', text: '' };
+  const other = Object.keys(masters).find(s => (rate(masters[s]) || 0) >= 0.5) || '';
+  if (other) return { kind: 'block', pct, other, text: `這份是「${other}」的檔案，現在是「${shop}」的洞察表，沒有寫入。請改選${shop}的檔案，或切到${other}再上傳` };
+  if (mine === null) return { kind: 'none', pct, other, text: '' };
+  return { kind: 'warn', pct, other, text: `⚠ 這份檔案的商品跟「${shop}」對不太起來（只有 ${pct}% 相同），請確認沒有傳錯通路` };
 }
 /* ═══ INS-WP-PURE-END ═══ */
 // 商品表現確認視窗的說明：存到哪一週（一般＝黃、不是一週＝紅）
