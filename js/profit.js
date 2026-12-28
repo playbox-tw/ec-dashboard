@@ -353,6 +353,7 @@ window.__profitTabHtml = `<div style="background:white;border:1px solid #e5e7eb;
       </div>
       <div class="ana-modal-ftr" style="flex-direction:column;align-items:stretch;gap:10px">
         <span id="upm-overwrite-note" style="font-size:12px;color:#9ca3af">要換掉已經產生的報表：在同一個通路、同一組期間重新上傳檔案再產生一次，就會直接覆蓋舊的那份。</span>
+        <div id="upm-raw-note" class="upm-raw-note"></div>
         <span id="upm-gen-hint" style="font-size:12px;color:#9ca3af">上傳莫筆克＋廣告報表後可產生</span>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <button id="upm-clear-btn" onclick="clearPeriodFromModal()" style="padding:8px 16px;border:1.5px solid #e5e7eb;border-radius:8px;background:#fff;color:#6b7280;font-size:13px;font-weight:600;cursor:pointer">🗑 清除上傳紀錄</button>
@@ -5187,6 +5188,7 @@ function onMapFile(e,shop){
     try{
       const wb=XLSX.read(ev.target.result,{type:'binary'});
       globalMap={};let cnt=0;
+      _rawUpAttach(globalMap,file);   // #622 原始檔：產生報表後保存
       // 賣場別名：sheet 名稱含這些字串會分派到對應 shop（大小寫不敏感）
       const SHOP_MATCH_ALIASES = {
         '好麻吉': ['好麻吉','生活好麻吉'],
@@ -5653,6 +5655,7 @@ function onFile(e,shop,type){
         // 檔名與檔案自己的期間掛在 raw 上（唯讀、不持久化、raw 沒了就沒了；理由見 _mobicPeriod 上方註解）。
         //   ⚠ 刻意放在 raw 賦值【之後】而不是包住它：這一行整個爆掉也只是少顯示一個期間，
         //     上傳流程（markCard / checkReady）照跑，不會因為衍生資料壞掉而讓人傳不了檔。
+        _rawUpAttach(state[shop].rawMobic,file);   // #622
         try{ state[shop].rawMobic._name=file.name; state[shop].rawMobic._period=_mobicPeriod(state[shop].rawMobic); }catch{}
         try{localStorage.setItem(fmKey(shop,'mobic'),JSON.stringify({name:file.name}));}catch(e){}
         markCard(shop,'mobic','✅',file.name,'ok');
@@ -5665,6 +5668,7 @@ function onFile(e,shop,type){
       try{
         const text=new TextDecoder('utf-8').decode(ev.target.result);
         state[shop].rawAds=parseAdsCsv(text);
+        _rawUpAttach(state[shop].rawAds,file);   // #622
         // 同 mobic：期間取自 CSV 前言（parseAdsCsv 會把前言丟掉，故另外讀一次同一份 text）。
         try{ state[shop].rawAds._name=file.name; state[shop].rawAds._period=_adsCsvPeriod(text); }catch{}
         const spend=state[shop].rawAds.reduce((s,r)=>s+num(r['花費']||0),0);
@@ -5687,6 +5691,7 @@ function onFile(e,shop,type){
           rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
         }
         state[shop].rawSelAds=rows;
+        _rawUpAttach(rows,file);   // #622
         const spend=rows.reduce((s,r)=>s+num(r['花費']||r['廣告費']||0),0);
         try{localStorage.setItem(fmKey(shop,'selads'),JSON.stringify({name:file.name}));}catch(e){}
         markCard(shop,'selads','✅',file.name,'ok');
@@ -5708,6 +5713,7 @@ function onFile(e,shop,type){
           rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
         }
         if(!state[shop].rawGroupAdsList)state[shop].rawGroupAdsList=[];
+        _rawUpAttach(rows,file);   // #622
         state[shop].rawGroupAdsList.push({name:file.name,rows});
         saveGroupAdsMeta(shop);
       }catch(err){alert('讀取失敗：'+file.name);}
@@ -6158,10 +6164,225 @@ function _doGenerateRun(shop){
       loadIntoUI(shop,built,period,days,storeAds);
       if(curShop==='總表')renderSummary();
       checkAdsReconcile(shop,built);
+      _rawUpAfterGenerate(shop,s.curMonth,s.curHalf);   // #622 原始檔保存：自己接住所有錯誤，不影響報表
     }catch(err){alert('['+shop+'] 產生失敗：'+err.message+'\n\n'+err.stack);}
     setSpin(shop,false);
   },80);
 }
+// ══════ #622 上傳原始檔保存 ══════
+//  按「產生報表」成功後，把這次用的原始檔和解析後的全部列存到 Cloudflare（raw-files-worker.js，名稱 yc-raw-files）。
+//  🔴 不進 Firestore（規則全開，#381）。不影響報表：任何錯誤都只顯示提示，報表照樣產生、同步。
+//  🔴 在「產生報表」時才存、不是一上傳就存：那時通路與期別才確定，選錯期別不會先存到別期。
+//  🔴 上傳碼只放在這台電腦的 localStorage（_RAW_UP_CODE_LS），不可以寫進程式、Firestore 或 Console。沒設定的電腦不會上傳。
+//  只有正式站會真的上傳；localhost 用 __rawUpMock(true) 只記在記憶體。
+const _RAW_UP_URL='https://yc-raw-files.kelly-fc6.workers.dev';
+const _RAW_UP_HOST='playbox-tw.github.io';
+const _RAW_UP_CODE_LS='ec_raw_upload_code';
+/* RAW-UP-PURE-BEGIN（node 測試 scripts/raw-files.test.cjs 擷取，只能放純函式與常數） */
+const RAW_UP_HEADER_KEYS=['商品 ID','商品ID','商品編號','商品選項貨號','花費'];
+// CSV → 全部列（二維陣列）。前言、沒有商品 ID 的列都保留；引號內的逗號、換行、兩個引號都照標準處理。
+function rawUpParseCsv(text){
+  const s=String(text||'').replace(/^\uFEFF/,''), rows=[]; let row=[], cur='', q=false;
+  for(let i=0;i<s.length;i++){ const c=s[i];
+    if(q){ if(c==='"'){ if(s[i+1]==='"'){ cur+='"'; i++; } else q=false; } else cur+=c; }
+    else if(c==='"') q=true;
+    else if(c===','){ row.push(cur); cur=''; }
+    else if(c==='\n'){ row.push(cur); rows.push(row); row=[]; cur=''; }
+    else if(c!=='\r') cur+=c;
+  }
+  if(cur!==''||row.length){ row.push(cur); rows.push(row); }
+  return rows.filter(r=>r.some(v=>v!==''));
+}
+// 表頭在第幾列（從 0 開始）；認不出來 ⇒ null，不猜
+function rawUpHeaderRow(rows){
+  for(let i=0;i<Math.min(rows.length,30);i++){
+    const cells=rows[i].map(v=>String(v==null?'':v).trim());
+    if(cells.filter(Boolean).length>=2&&cells.some(v=>RAW_UP_HEADER_KEYS.includes(v))) return i;
+  }
+  return null;
+}
+function rawUpTable(name,sheets){
+  const out=sheets.map(s=>({name:s.name,headerRow:rawUpHeaderRow(s.rows),rowCount:s.rows.length,rows:s.rows}));
+  return {fileName:name,sheets:out};
+}
+// 表頭以下的列數；認不出表頭就算全部
+function rawUpDataRows(table){ return table.sheets.reduce((a,s)=>a+(s.headerRow===null?s.rowCount:s.rowCount-s.headerRow-1),0); }
+// 這次產生用到的檔案。rawMap 是四家共用的商品清單。
+function rawUpSlots(s,map){
+  const out=[], add=(slot,raw)=>{ if(raw&&raw._src) out.push({slot,src:raw._src,period:raw._period||''}); };
+  add('productList',map); add('salesRanking',s.rawMobic); add('adsReport',s.rawAds); add('selectionAds',s.rawSelAds);
+  (s.rawGroupAdsList||[]).forEach((g,i)=>add('groupAds-'+(i+1),g.rows));
+  return out;
+}
+// 某月某期別該有的起訖日；month 'YYYY/MM'。月底照實際月份算。
+function rawUpPeriodRange(month,half){
+  const [y,m]=month.split('/').map(Number), last=new Date(y,m,0).getDate();
+  return {from:month+'/'+(half==='second'?'16':'01'),to:month+'/'+(half==='first'?'15':String(last))};
+}
+// 「只保存原始檔」前的期間檢查：只比莫筆克、蝦皮廣告（其他檔沒有記期間）。
+//   bad＝起訖日跟選的期別不同；unknown＝看不出期間的檔名（不擋，只在確認視窗裡列出來）
+function rawUpPeriodCheck(slots,month,half){
+  const want=rawUpPeriodRange(month,half), bad=[], unknown=[];
+  slots.forEach(x=>{
+    const m=x.slot==='salesRanking'||x.slot==='adsReport'?/^(\d{4}\/\d{2}\/\d{2})\D+(\d{4}\/\d{2}\/\d{2})$/.exec(x.period||''):null;
+    if(!m) unknown.push(x.src.name);
+    else if(m[1]!==want.from||m[2]!==want.to) bad.push({name:x.src.name,from:m[1],to:m[2]});
+  });
+  return {want,bad,unknown};
+}
+/* RAW-UP-PURE-END */
+let _rawUpQueue=Promise.resolve(), _rawUpRunning=0, _rawUpMock=null;
+const _rawUpLast={};   // 通路|月|期 → {state:'run'|'ok'|'fail', msg, job}
+// 掛在 raw 自己身上（不可列舉）：raw 被清掉就一起沒，也不會進 JSON 或 Object.keys。內容在選檔當下就讀，之後檔案被改也不影響。
+function _rawUpAttach(raw,file){
+  try{
+    const data=file.arrayBuffer(); data.catch(()=>{});
+    Object.defineProperty(raw,'_src',{value:{name:file.name,data},enumerable:false,configurable:true,writable:true});
+    setTimeout(_rawUpNote,0);   // 選完檔，「只保存原始檔」那顆要跟著出現
+  }catch(e){ console.warn('[原始檔] 沒有記到檔案內容',e); }
+}
+function _rawUpCode(){ try{ return localStorage.getItem(_RAW_UP_CODE_LS)||''; }catch{ return ''; } }
+function _rawUpCan(shop){
+  if(shop===TEST_SHOP_ID||!SHOPS.some(x=>x.id===shop)) return false;
+  if(window.App&&typeof App.isReadOnly==='function'&&App.isReadOnly()) return false;
+  return location.hostname===_RAW_UP_HOST||!!_rawUpMock;
+}
+async function _rawUpFetch(path,init,code){
+  const headers=Object.assign({'X-Upload-Key':code},init.headers||{});
+  if(_rawUpMock) return _rawUpMock.handle(path,Object.assign({},init,{headers}));
+  if(location.hostname!==_RAW_UP_HOST) throw new Error('只有正式站會上傳');
+  let r;
+  try{ r=await fetch(_RAW_UP_URL+path,Object.assign({},init,{headers,signal:AbortSignal.timeout(60000)})); }
+  catch(e){ throw new Error('連不上保存空間，請確認網路後重試'); }
+  if(r.ok) return r.json();
+  let m=''; try{ m=(await r.json()).error.message; }catch{}
+  throw new Error(m||('保存空間回應錯誤（'+r.status+'）'));
+}
+function _rawUpAfterGenerate(shop,month,half){
+  try{
+    if(!_rawUpCan(shop)||!_rawUpCode()) return;
+    const slots=rawUpSlots(state[shop],globalMap); if(!slots.length) return;
+    const rep=lsLoad(shop,month,half), u=window.App&&App.currentUser;
+    _rawUpStart({shop,month,half,slots,batch:crypto.randomUUID(),reportSavedAt:rep&&rep.ts||null,by:u&&u.username||''});
+  }catch(e){ console.error('[原始檔] 沒有開始保存',e); if(typeof showToast==='function') showToast('原始檔沒有保存，報表不受影響','error',6000); }
+}
+// 補存以前的期別用：只存檔、不產生報表。🔴 不可以改成叫人重新產生：那會蓋掉現有報表（含手動改過的廣告費）。
+//   檔案期間跟選的期別不同要先確認（換期別時已選的檔會留著，連續補存容易存錯期）。「產生報表」後的自動保存不檢查。
+async function _rawUpSaveOnly(){
+  const shop=curShop==='總表'?SHOPS[0].id:curShop, s=state[shop], month=s.curMonth, half=s.curHalf;
+  const chk=rawUpPeriodCheck(rawUpSlots(s,globalMap),month,half);
+  if(chk.bad.length&&!(await _rawUpConfirmPeriod(shop,month,half,chk))) return;
+  _rawUpAfterGenerate(shop,month,half);
+}
+// 樣式與操作照 _momoDelGuardConfirm：預設停在「取消」；Esc、✕、點背景都等於取消
+function _rawUpConfirmPeriod(shop,month,half,chk){
+  return new Promise(resolve=>{
+    const old=document.getElementById('raw-period-ov'); if(old) old._cancel();
+    const halfName={first:'上半月',second:'下半月',full:'整月'}[half], e=escapeHtmlLike;
+    const ov=document.createElement('div'); ov.id='raw-period-ov'; ov.className='mm-delg-ov';
+    ov.innerHTML=`<div class="mm-delg-box" role="dialog" aria-modal="true" aria-labelledby="raw-period-title">
+      <div class="mm-delg-head"><h3 id="raw-period-title">⚠ 檔案期間跟選的期別不同</h3><button type="button" class="mm-delg-x" data-act="x" aria-label="關閉（等於取消）">✕</button></div>
+      <div class="mm-delg-body">
+        <p class="mm-delg-msg">要存到：<b>${e(shop)}｜${e(month)} ${halfName}</b>（${chk.want.from} – ${chk.want.to}）</p>
+        <ul class="raw-period-list">${chk.bad.map(x=>`<li><span>${e(x.name)}</span><b>檔案期間 ${x.from} – ${x.to}</b></li>`).join('')}</ul>
+        ${chk.unknown.length?`<p class="raw-period-unknown">看不出期間：${chk.unknown.map(e).join('、')}</p>`:''}
+        <p class="mm-delg-hint">選錯期別的話請按「取消」，已選的檔案會留著，改好期別再按一次。</p>
+      </div>
+      <div class="mm-delg-foot"><button type="button" class="mm-delg-ok" data-act="ok">仍然保存</button><button type="button" class="mm-delg-cancel" data-act="cancel">取消</button></div>
+    </div>`;
+    const finish=v=>{ document.removeEventListener('keydown',onKey,true); ov.remove(); resolve(v); };
+    const onKey=ev=>{ if(ev.key==='Escape'){ ev.preventDefault(); ev.stopPropagation(); finish(false); } };
+    ov._cancel=()=>finish(false);
+    ov.onclick=ev=>{ const b=ev.target.closest('[data-act]'); if(b) finish(b.dataset.act==='ok'); else if(ev.target===ov) finish(false); };
+    document.addEventListener('keydown',onKey,true);
+    document.body.appendChild(ov);
+    ov.querySelector('.mm-delg-cancel').focus();
+  });
+}
+function _rawUpStart(job){
+  const id=job.shop+'|'+job.month+'|'+job.half;
+  _rawUpLast[id]={state:'run',job}; _rawUpRunning++; _rawUpNote();
+  _rawUpQueue=_rawUpQueue.then(()=>_rawUpRun(job)).then(()=>{
+    if(_rawUpLast[id].job===job) _rawUpLast[id]={state:'ok',n:job.slots.length};
+    if(typeof showToast==='function') showToast('✓ 已保存 '+job.slots.length+' 個原始檔','success');
+  },e=>{
+    console.error('[原始檔] 保存失敗',e);
+    if(_rawUpLast[id].job===job) _rawUpLast[id]={state:'fail',msg:e.message,job};
+    if(typeof showToast==='function') showToast('原始檔沒有保存（報表不受影響）：'+e.message+'。可到「上傳檔案」按重試','error',8000);
+  }).then(()=>{ _rawUpRunning--; _rawUpNote(); });
+}
+async function _rawUpRun(job){
+  const code=_rawUpCode(); if(!code) throw new Error('這台電腦還沒設定上傳碼');
+  const base='/upload/'+job.batch+'/', files=[];
+  for(const x of job.slots){
+    let buf; try{ buf=await x.src.data; }catch(e){ throw new Error('讀不到「'+x.src.name+'」，請重新選檔'); }
+    await new Promise(r=>setTimeout(r,0));   // 檔案之間讓畫面喘一下
+    const isCsv=/\.csv$/i.test(x.src.name); let sheets;
+    if(isCsv) sheets=[{name:'CSV',rows:rawUpParseCsv(new TextDecoder('utf-8').decode(buf))}];
+    else{ const wb=XLSX.read(new Uint8Array(buf),{type:'array'}); sheets=wb.SheetNames.map(n=>({name:n,rows:XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,blankrows:false})})); }
+    const table=rawUpTable(x.src.name,sheets), body=new TextEncoder().encode(JSON.stringify(table));
+    const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(b=>b.toString(16).padStart(2,'0')).join('');
+    await _rawUpFetch(base+x.slot+'/file',{method:'PUT',headers:{'Content-Type':'application/octet-stream','X-Bytes':String(buf.byteLength)},body:buf},code);
+    await _rawUpFetch(base+x.slot+'/table',{method:'PUT',headers:{'Content-Type':'application/json','X-Bytes':String(body.byteLength)},body},code);
+    files.push({slot:x.slot,name:x.src.name,period:x.period,bytes:buf.byteLength,rows:rawUpDataRows(table),sha256:sha});
+  }
+  // 全部傳完才登記；中途失敗的那批讀取端看不到
+  await _rawUpFetch('/commit/'+job.batch,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shop:job.shop,month:job.month.replace('/','-'),half:job.half,uploadedBy:job.by,reportSavedAt:job.reportSavedAt,files})},code);
+}
+// 上傳視窗底部那一行：有沒有開啟、這一期上次的結果
+function _rawUpNote(){
+  const el=document.getElementById('upm-raw-note'); if(!el) return;
+  const shop=curShop==='總表'?SHOPS[0].id:curShop; el.textContent=''; el.className='upm-raw-note';
+  if(!_rawUpCan(shop)) return;
+  const btn=(label,fn)=>{ const b=document.createElement('button'); b.type='button'; b.className='upm-raw-btn'; b.textContent=label; b.onclick=fn; el.appendChild(b); };
+  const say=t=>el.appendChild(document.createTextNode(t));
+  if(!_rawUpCode()){ say('原始檔自動保存：這台電腦還沒設定'); btn('設定',_rawUpOpenCode); return; }
+  const s=state[shop], last=_rawUpLast[shop+'|'+s.curMonth+'|'+s.curHalf];
+  if(last&&last.state==='run') say('原始檔保存中，請先不要關閉分頁…');
+  else if(last&&last.state==='fail'){ el.className+=' is-fail'; say('這一期的原始檔沒有保存：'+last.msg); btn('重試',()=>_rawUpStart(last.job)); btn('更換上傳碼',_rawUpOpenCode); }
+  else{ say(last?'✓ 這一期的 '+last.n+' 個原始檔已保存':'產生報表後會自動保存原始檔'); if(rawUpSlots(s,globalMap).length) btn('只保存原始檔，不產生報表',_rawUpSaveOnly); btn('更換上傳碼',_rawUpOpenCode); }
+}
+function _rawUpOpenCode(){
+  document.getElementById('raw-code-ov')?.remove();
+  const ov=document.createElement('div'); ov.className='ana-overlay open raw-code-ov'; ov.id='raw-code-ov';
+  ov.innerHTML=`<div class="ana-modal raw-code-modal">
+    <div class="ana-modal-hdr"><span>設定原始檔上傳碼</span><button type="button" class="ana-close-btn" data-x>✕</button></div>
+    <div class="raw-code-body">
+      <div>輸入管理員給你的上傳碼。只需要設定一次，會記在這台電腦。</div>
+      <input type="password" class="raw-code-input" autocomplete="off" aria-label="上傳碼">
+      <div class="raw-code-msg" role="status"></div>
+      <div class="raw-code-ftr"><button type="button" class="gen-btn" data-ok>儲存</button></div>
+    </div></div>`;
+  document.body.appendChild(ov);
+  const inp=ov.querySelector('input'), msg=ov.querySelector('.raw-code-msg'), ok=ov.querySelector('[data-ok]');
+  const save=async()=>{
+    const code=inp.value.trim(); if(!code){ msg.textContent='請輸入上傳碼'; return; }
+    ok.disabled=true; msg.textContent='檢查中…';
+    try{
+      if(/[^\x21-\x7e]/.test(code)) throw new Error('上傳碼不正確');
+      await _rawUpFetch('/check',{method:'POST'},code);
+      try{ localStorage.setItem(_RAW_UP_CODE_LS,code); }catch{ throw new Error('這台電腦存不進設定'); }
+      ov.remove(); _rawUpNote(); if(typeof showToast==='function') showToast('✓ 已開啟原始檔自動保存','success');
+    }catch(e){ msg.textContent=e.message; ok.disabled=false; }
+  };
+  ov.querySelector('[data-x]').onclick=()=>ov.remove(); ok.onclick=save;
+  inp.onkeydown=e=>{ if(e.key==='Enter'&&!ok.disabled) save(); };
+  inp.focus();
+}
+window.addEventListener('beforeunload',e=>{ if(_rawUpRunning>0){ e.preventDefault(); e.returnValue=''; } });
+// 本機驗收：__rawUpMock(true) 開、(false) 關、({failAt:2}) 第 2 次上傳失敗。只記在記憶體，不連網。看結果：__rawUpMock.calls()
+window.__rawUpMock=function(opt){
+  if(!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)){ console.warn('__rawUpMock 只在本機可用'); return; }
+  if(!opt){ _rawUpMock=null; _rawUpNote(); return '已關閉'; }
+  const calls=[]; let n=0;
+  _rawUpMock={calls,handle:async(path,init)=>{
+    if(path.startsWith('/upload/')&&++n===opt.failAt) throw new Error('模擬失敗');
+    calls.push({path,method:init.method,bytes:init.body?(init.body.byteLength??init.body.length):0,body:typeof init.body==='string'?JSON.parse(init.body):(path.endsWith('/table')?JSON.parse(new TextDecoder().decode(init.body)):undefined)});
+    return {ok:true};
+  }};
+  _rawUpNote(); return '已開啟（只記在記憶體）';
+};
+window.__rawUpMock.calls=()=>_rawUpMock?_rawUpMock.calls:[];
 // 測試通路版：結構逐項對照 _doGenerate，只有三處不同 ——
 //   期間標籤用起訖日、天數由日期差算、存檔走 testSave（雲端直寫）而非 lsSave（本機+pending）。
 //   不呼叫 renderSummary：測試通路已被 SUMMARY_SHOPS 排除在總表之外（commit 1）。
@@ -6832,6 +7053,7 @@ function openUploadModal(){
     }
   }
   renderGroupAdsCards(shop);
+  _rawUpNote();   // #622
   ov.classList.add('open');
 }
 function closeUploadModal(){document.getElementById('upload-modal-overlay')?.classList.remove('open');}

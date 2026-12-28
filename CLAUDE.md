@@ -661,6 +661,12 @@ ESM 有個致命陷阱必須牢記：
   - 開站就地壓縮：profit.js 載入 3 秒後逐把把未壓縮的報表快取覆寫成 LZ1（只碰 4 段報表 key，覆寫前重讀比對、寫完讀回、不一致寫回原值），
     console.info 印統計，結果在 `window.__reportCacheMigrateReport`（只讀觀測點，不以 `__cloud` 開頭）。
   - 回滾開關：profit.js 開頭 `_LS_COMPRESS_WRITE` / `_LS_COMPRESS_MIGRATE` 改 false 再部署（讀取端照樣讀得懂已寫下的 LZ1）。
+- **蝦皮上傳原始檔保存**（#622；profit.js `_rawUp*`，純函式 `RAW-UP-PURE-BEGIN/END`，node 測試 `scripts/raw-files.test.cjs`，API 說明 [RAW_FILES_API.md](RAW_FILES_API.md)）：
+  - 蝦皮四家「產生報表」成功後自動把這次用的原始檔存到 Cloudflare KV（`raw-files-worker.js`，Worker 名稱 `yc-raw-files`），**不進 Firestore**、不影響報表。要補存用「只保存原始檔，不產生報表」。
+  - 🔴 上傳碼只在各台電腦的 localStorage（`ec_raw_upload_code`），不可寫進程式或 Firestore（repo 公開）。
+  - 🔴 改 `onFile`／`onMapFile` 時要保留 `_rawUpAttach`，不然那份檔不會被保存。
+  - 期間檢查（檔案期間跟選的期別不同就先跳確認）只在「只保存原始檔」，不要加到產生報表。
+  - 本機測試用 `__rawUpMock(true)`（只在 localhost，不連 Cloudflare）。
 - 蝦皮「📥 匯入調整建議」（2026-12-17，Kelly；profit.js `openAdjImport`，蝦皮四家＋測試通路工具列）：讀 Excel「全部」分頁的「編號」「廣告調整」「商品調整」三欄，匯進畫面選的這一期。
   - 「（已處理）」、空白、這一期已打過的跳過（兩欄各自判斷；廣告含舊報表的 `r.note`）；對不到編號的列出來、不匯入；缺分頁／缺欄／編號重複／已封存／沒有報表 ⇒ 擋；檔名寫的通路或期別跟畫面不同 ⇒ 要勾「我確定要匯到『通路｜期別』」才能匯（檔名沒寫就不擋）；選「整月」只提醒。
   - 取代模式（2026-12-17；預覽裡勾選，每次開窗預設不勾＝上面的跳過規則；日期欄預設今天）：這一期裡「日期＝選的那天、`by`＝登入者」的紀錄剛好一筆且文字不同 ⇒ 只改 `text`（date／by／period 不動）；兩筆以上不動、列「需要手動處理」；一筆都沒有才走原本規則；新檔空白或（已處理）不動。紀錄沒有匯入標記，同一天自己手打的也會被換掉（預覽有提醒）。
