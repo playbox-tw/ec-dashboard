@@ -232,6 +232,17 @@ ESM 有個致命陷阱必須牢記：
 
 ## 資料與後端
 
+### 登入底層 `window.__ecAuth`（#381 塊 1，2026-12-30）
+- 在 firebase.js 開頭，用 Firebase Authentication（第 4 行 import）。**現在的登入方式還沒換**，正式站沒有人有 Firebase 登入；這裡只是之後上鎖要用的底層。
+- 四個方法：`ready()`（等 Firebase 確認這台有沒有登入過，回 `{uid,email}` 或 null）、`currentUser()`（同一個內容，不等）、
+  `project()`（`{projectId, isTest}`）、`restFetch(url, init)`。
+- 🔴 **名字不可以用 `__cloud` 開頭**：唯讀防護與 TEST_NOWRITE 會把它的方法換成空的。所以它不算進 37／58，也不受本機防寫保護。
+- 🔴 **直接連 Firestore REST 一律走 `__ecAuth.restFetch`**，不要自己 `fetch`；專案名稱從 `project().projectId` 拿，不要寫死。
+  有登入就帶登入憑證；沒登入就原封不動送出；有登入但拿不到憑證就丟錯、不送。只能連目前專案的 Firestore，其他網址丟錯。
+- **測試專案**：只有 `localhost`／`127.0.0.1` 的 **port 8002** 連 `ec-login-test`，畫面上方有固定橫幅；其他一律正式專案，沒有網址參數或開關。用 `ec-serve-test` 起站。
+  🔴 8002 **只換資料庫**：LINE 通知、原始檔保存仍是正式的，在 8002 不要按。
+- node 測試 `scripts/ec-auth-base.test.cjs`。
+
 ### Firebase Firestore 結構
 - `app/main` — 主資料文件（帳號、部門、員工、平台營收、洞察表…）。
   透過 `window.__cloudStore`（`getDoc` / `setField` / `removeField(s)` /
