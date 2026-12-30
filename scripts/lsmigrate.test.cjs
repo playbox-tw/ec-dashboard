@@ -16,7 +16,7 @@ T.LSMIG_REQUIRED_KEYS.forEach(k => ok(T.lsmigClassify(k) === 'required', k + ' �
 ok(T.lsmigClassify('ec.d2.pricing.custom.商品母表') === 'required', '訂價表自訂列前綴是必搬');
 ok(T.lsmigClassify('ec.d2.pricing.custom.我自己加的分頁') === 'required', '自訂分頁也掃得到（不寫死）');
 ok(T.lsmigClassify('ec.d2.pricing.custom.') === null, '只有前綴、沒有分頁名不算');
-['ec_momo_moplus_otherfee', 'ec.d2.pricing.sheet', 'ec.d2.pricing.q', 'ec.d2.pricing.cols.商品母表', 'ec.d2.pricing.sort.MOMO', 'ec.d2.pricing.numfilters.MOMO',
+['ec_momo_moplus_otherfee', 'ec_momo_moplus_otherfee_set', 'ec.d2.pricing.sheet', 'ec.d2.pricing.q', 'ec.d2.pricing.cols.商品母表', 'ec.d2.pricing.sort.MOMO', 'ec.d2.pricing.numfilters.MOMO',
   'ec.d2.pricing.colpanel', 'ec.d2.pricing.filterpanel', 'ec_colorder_user', 'ec_hcols_user', 'ec_colorder_coupang', 'ec_hcols_coupang',
   'momo_cols|甲配', 'pchome_cols|轉單', 'ec_health_metcols', 'ec_tagfilters_user', 'ec_filterstate|好麻吉']
   .forEach(k => ok(T.lsmigClassify(k) === 'optional', k + ' 是選填'));
@@ -38,7 +38,7 @@ const broken = '[{"name":"壞';
 const entries = [
   ['ec_d3_suppliers', sup3], ['ec_d3_competitors', comp2], ['ec_d3_launch', '[]'], ['ec_d3_kanban', broken],
   ['ec.d2.pricing.custom.商品母表', prMaster], ['ec.d2.pricing.custom.MOMO', '[]'], ['ec.d2.pricing.custom.自訂一', J([{ __id: 'z' }])],
-  ['ec.d2.pricing.cols.商品母表', J({ v: 2, order: ['a'] })], ['ec_momo_moplus_otherfee', '3.5'],
+  ['ec.d2.pricing.cols.商品母表', J({ v: 2, order: ['a'] })], ['ec_momo_moplus_otherfee', '3.5'], ['ec_momo_moplus_otherfee_set', J({ d: '2027-01-05', v: 3.5 })],
   ['ec.session', J({ username: 'u' })], ['ec|好麻吉|2026/10|first', 'LZ1:9:xxx'], ['ec.users', '[]'],
 ];
 const S = T.lsmigScan(entries);
@@ -49,7 +49,7 @@ ok(S.counts['ec.d2.pricing.custom.商品母表'] === 2 && S.counts['ec.d2.pricin
 ok(S.toolsN === 5 && S.pricingN === 3, '合計：商開 5 筆、訂價表 3 列');
 ok(J(S.badKeys) === J(['ec_d3_kanban']), '讀不懂的 key 列出來');
 ok(J(S.tools.map(t => t.key)) === J(['ec_d3_suppliers', 'ec_d3_competitors', 'ec_d3_kanban']), '工具照固定順序');
-ok(J(Object.keys(S.optional).sort()) === J(['ec.d2.pricing.cols.商品母表', 'ec_momo_moplus_otherfee']), '選填只收白名單');
+ok(J(Object.keys(S.optional).sort()) === J(['ec.d2.pricing.cols.商品母表', 'ec_momo_moplus_otherfee', 'ec_momo_moplus_otherfee_set']), '選填只收白名單');
 ok(!('ec.session' in S.required) && !('ec.session' in S.optional) && !('ec|好麻吉|2026/10|first' in S.required) && !('ec.users' in S.optional), 'session／淨利表／帳號不匯出');
 ok(T.lsmigSummaryText(S) === '商開工具 5 筆（供應商 3、競品 2、看板（舊） 讀不懂）、訂價表自訂列 3 列（「商品母表」2、「自訂一」1）', '明細文字：' + T.lsmigSummaryText(S));
 const onlyOpt = T.lsmigScan([['ec.d2.pricing.cols.MOMO', '{}'], ['ec_d3_suppliers', '[]']]);

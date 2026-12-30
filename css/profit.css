@@ -2713,3 +2713,7 @@ td .km-cmp,.km-sub .km-cmp{display:inline;margin:0;}
 .raw-period-list b{color:var(--danger);}
 .raw-period-list small{margin-top:2px;font-size:12px;color:var(--text);}
 .raw-period-unknown{margin:8px 0 0;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;}
+/* MO+ 其他平台費用率旁的提醒：1/4 起金流費 +0.5%（灰字；is-old＝手動值是調漲前設的，黃底＋兩顆按鈕） */
+.mm-ofee-hint{margin-top:6px;font-size:12px;line-height:1.6;color:var(--text-muted);}
+.mm-ofee-hint.is-old{padding:8px 10px;background:var(--warn-soft);border:1px solid var(--warn);border-radius:var(--radius-sm);color:var(--text);}
+.mm-ofee-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
