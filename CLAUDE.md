@@ -668,6 +668,9 @@ ESM 有個致命陷阱必須牢記：
   - 開站就地壓縮：profit.js 載入 3 秒後逐把把未壓縮的報表快取覆寫成 LZ1（只碰 4 段報表 key，覆寫前重讀比對、寫完讀回、不一致寫回原值），
     console.info 印統計，結果在 `window.__reportCacheMigrateReport`（只讀觀測點，不以 `__cloud` 開頭）。
   - 回滾開關：profit.js 開頭 `_LS_COMPRESS_WRITE` / `_LS_COMPRESS_MIGRATE` 改 false 再部署（讀取端照樣讀得懂已寫下的 LZ1）。
+- **蝦皮淨利表唯讀 API**（#621；`profit-readonly-worker.js`，Cloudflare Worker `yc-profit-readonly`，說明 [PROFIT_API.md](PROFIT_API.md)，node 測試 `scripts/profit-readonly-worker.test.cjs`）：只讀 `profits`，不重算金額。
+  - 🔴 改 profit.js `buildShop` 回傳的欄位、`lsKey` 或 firebase.js `toDocId` 時，這支要一起改（測試會抓到）。repo 只是留底，改完要請 Kelly 貼到 Cloudflare 部署。
+  - 🔴 repo 是公開的：金鑰、真實營收數字不可以寫進程式、文件或測試。#381 上鎖時這支要一起換成機器人帳號。
 - **蝦皮上傳原始檔保存**（#622；profit.js `_rawUp*`，純函式 `RAW-UP-PURE-BEGIN/END`，node 測試 `scripts/raw-files.test.cjs`，API 說明 [RAW_FILES_API.md](RAW_FILES_API.md)）：
   - 蝦皮四家「產生報表」成功後自動把這次用的原始檔存到 Cloudflare KV（`raw-files-worker.js`，Worker 名稱 `yc-raw-files`），**不進 Firestore**、不影響報表。要補存用「只保存原始檔，不產生報表」。
   - 🔴 上傳碼只在各台電腦的 localStorage（`ec_raw_upload_code`），不可寫進程式或 Firestore（repo 公開）。
