@@ -408,7 +408,7 @@ eq(P.CUP_BUYOUT_MAP_SEED, { '522244896536552': 'A04-10', '522244896538361': 'H36
 }
 
 // ── 7. 本機防護計數要同步改 ──
-ok(/37 個物件 \/ 58 個寫入方法/.test(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8')), 'CLAUDE.md 寫 37 個物件 / 58 個寫入方法');
+ok(/37 個物件 \/ 59 個寫入方法/.test(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8')), 'CLAUDE.md 寫 37 個物件 / 59 個寫入方法');
 
 console.log((fail ? '❌' : '✅') + ' coupang-buyout：' + pass + ' 通過、' + fail + ' 失敗');
 process.exit(fail ? 1 : 0);

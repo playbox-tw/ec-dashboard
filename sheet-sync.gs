@@ -5,7 +5,7 @@
  *   改了這裡要手動貼過去；改了那裡也要回寫這裡，兩邊保持一致。
  *
  * 部署資訊：
- *   - 獨立專案（不是綁定在試算表上的），擁有者 keani.kuo@gmail.com。
+ *   - 獨立專案（不是綁定在試算表上的），擁有者帳號不寫在這裡（repo 是公開的）。
  *     用 SpreadsheetApp.openById(SHEET_ID) 開「蝦皮每日營收」。
  *   - appsscript.json 的 oauthScopes：["https://www.googleapis.com/auth/spreadsheets"]
  *   - 網頁應用程式：執行身分「我」、具有存取權的使用者「所有人」。

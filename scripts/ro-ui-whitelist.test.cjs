@@ -37,6 +37,13 @@ ADDED.forEach(n => {
   ok(new RegExp('\\n(?:async )?function ' + n + '\\s*\\(').test(src), n + '：profit.js 有這個函式');
   ok(new RegExp('on(?:click|keydown|input|change)=\\\\?["\'](?:[^"\'>]|\\\\\'){0,60}\\b' + n + '\\(').test(src), n + '：profit.js 有 inline handler 在用');
 });
+// 2026-12-30：洞察表「匯入調整」（在 marketing.js、App 的方法）
+{ const mk = fs.readFileSync(path.join(ROOT, 'js/pages/marketing.js'), 'utf8');
+  ['openInsNoteImport', 'confirmInsNoteImport'].forEach(n => {
+    ok(RE.test('App.' + n + '()'), n + '：onclick 會被擋');
+    ok(new RegExp('\\n  (?:async )?' + n + '\\(\\) \\{').test(mk) && mk.includes('onclick="App.' + n + '()"'), n + '：marketing.js 有這個方法、也有 inline handler 在用');
+  });
+  ['insNoteImportTemplate()', 'insNoteImportSure(this.checked)'].forEach(h => ok(!RE.test('App.' + h), '不擋：' + h)); }
 // 原本就在的優化紀錄（MOMO／酷澎共用）仍然被擋
 ['momoAddOptlog', 'momoEditOptlog', 'momoSaveOptlogEdit', 'momoDeleteOptlog', 'momoMissingCostSave', 'cupMissCostSave', 'syncToCloud', 'cupSyncToCloud', 'momoOpenSyncPreview', 'momoConfirmSync', 'startEdit', 'submitProfitNote', 'onCupNoteChange']
   .forEach(n => ok(RE.test(n + '(1)'), n + '：原本就擋的仍然擋'));

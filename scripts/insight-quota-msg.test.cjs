@@ -65,7 +65,7 @@ function makeTx(sc) {
   };
   const fastTimeout = (f, ms) => setTimeout(f, ms >= 15000 ? 30 : ms);
   const factory = new Function('INSIGHT_SHOPS', 'insightShopRefs', 'runTransaction', 'FieldPath', 'deleteField', 'db', 'setTimeout', 'clearTimeout', 'console',
-    quotaSrc + '\nconst __o = {\n' + txSrc + '\n};\nreturn __o.updateNoteTx;');
+    quotaSrc + "\nconst insightNotesLoc = (shop) => ({ ref: insightShopRefs[shop], notesKey: 'ec.insight_' + shop + '_notes' });" + '\nconst __o = {\n' + txSrc + '\n};\nreturn __o.updateNoteTx;');
   const quietConsole = { warn() {}, log() {}, error() {} };
   const fn = factory(['好麻吉'], { '好麻吉': { id: 'ref' } }, runTransaction, FieldPath, deleteField, {}, fastTimeout, clearTimeout, quietConsole);
   return { fn, stats };

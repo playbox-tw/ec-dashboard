@@ -679,6 +679,8 @@ try {
       const m = profitDocMeasure(data, 'app/insight_' + shop);
       return { bytes: m.bytes, ratio: m.bytes / PROFIT_DOC_LIMIT_BYTES, limit: PROFIT_DOC_LIMIT_BYTES };
     };
+    // 同上，但直接量「整份內容」（updateNotesTx 在交易裡用剛從伺服器讀到的內容量，不看訂閱快照）。
+    window.__insightDataMeasure = (shop, data) => ({ bytes: profitDocMeasure(data || {}, 'app/insight_' + shop).bytes, limit: PROFIT_DOC_LIMIT_BYTES });
     // 唯讀觀測點：回快取（還沒算過＝null）。opts.compute＝快取過期時當場算一次（只限管理員；app.js 登入後的檢查用）。
     window.__profitDocStats = (opts) => {
       if (opts && opts.compute && profitDocStatsDirty && _pdIsAdmin()) { try { _pdCompute(); } catch (e) { console.warn('[profit 容量] 計算失敗', e); } }
@@ -1588,6 +1590,89 @@ try {
   };
   // QUOTA_ERR_END
 
+  // 🔴 調整紀錄存在哪裡，只由這一支決定（updateNoteTx、updateNotesTx 共用）。之後拆檔（#623）改這裡。
+  const insightNotesLoc = (shop) => ({ ref: insightShopRefs[shop], notesKey: 'ec.insight_' + shop + '_notes' });
+
+  // INS-NOTES-TX-PURE-BEGIN（批次匯入調整，2026-12-30；純函式，scripts/insight-note-import.test.cjs 會抽出來測）
+  // 一次匯入＝一個交易：全部寫進去，或全部沒寫。plan(目前的調整紀錄) 由 marketing.js 傳入（純函式，衝突時會用最新內容重跑），
+  //   回 { entries:{ 品號: 新內容 }, added:[品號], already:[品號], skipped:[品號] }。只寫回 entries 裡的品號。
+  // expect＝{ 品號: opId }：這一批全部的識別碼，寫完（或逾時）從伺服器讀回來核對用。
+  // io(shop)＝{ notesKey, transact(fn), readServer() }；fn 拿到 { read(), write([[品號, 內容]…]) }，read／readServer 回整份內容或 null。
+  // 回傳 { ok, added, already, skipped, verified, missing, checked, error, quota, unknown, before, after, limit }：
+  //   ok＝雲端已是期望狀態；verified＝從伺服器讀回、每個 opId 都在；error 'cap'＝匯入後會超過 capRatio，整批沒寫。
+  //   checked:true＋error＝逾時或斷線後讀回查證，這批不在雲端；unknown:true＝連查證都讀不到。
+  const insMakeNotesTx = ({ allowed, io, measure, isQuota, capRatio, timeoutMs, readbackMs }) => async (shop, plan, expect) => {
+    const result = (o) => Object.assign({ ok: false, added: [], already: [], skipped: [], verified: false, missing: [], checked: false, error: null, quota: false, unknown: false }, o);
+    if (!allowed(shop)) return result({ error: 'shop-closed' });
+    if (typeof plan !== 'function' || !expect || typeof expect !== 'object') return result({ error: 'bad-plan' });
+    const box = io(shop), key = box.notesKey;
+    const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const storable = (v) => {
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') return false;
+      if (Array.isArray(v)) return v.every(storable);
+      return isMap(v) ? Object.keys(v).every(k => storable(v[k])) : true;
+    };
+    const limited = (p, ms) => { let t = null; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t)); };
+    // 哪些 opId 已經在雲端；讀不到回 null
+    const findOps = async () => {
+      for (let i = 0; i < 2; i++) {
+        try {
+          const data = await limited(box.readServer(), readbackMs);
+          if (!data) continue;
+          const notes = isMap(data[key]) ? data[key] : {};
+          return Object.keys(expect).filter(c => {
+            const e = Object.prototype.hasOwnProperty.call(notes, c) ? notes[c] : null;
+            return !!e && Array.isArray(e.adjustments) && e.adjustments.some(a => a && a.opId === expect[c]);
+          });
+        } catch (e) { console.warn('[updateNotesTx] 讀回失敗', e); }
+      }
+      return null;
+    };
+    let aborted = false, quotaHit = false, r;
+    try {
+      r = await limited(box.transact(async (tx) => {
+        if (aborted) throw new Error('timeout');   // 非 FirebaseError ⇒ SDK 不重跑
+        let data;
+        try { data = await tx.read(); }
+        catch (e) { if (isQuota(e)) { quotaHit = true; throw new Error('quota'); } throw e; }
+        if (!data) return result({ error: 'doc-missing' });
+        const notes = data[key] === undefined ? {} : data[key];
+        if (!isMap(notes)) return result({ error: 'notes-not-map' });
+        let p;
+        try { p = plan(notes); }
+        catch (e) { console.warn('[updateNotesTx] 資料格式異常', e); return result({ error: 'apply-error' }); }
+        const codes = Object.keys(p.entries), out = { added: p.added, already: p.already, skipped: p.skipped };
+        if (!codes.length) return result(Object.assign(out, { ok: true }));
+        if (codes.some(c => !c || !isMap(p.entries[c]) || !storable(p.entries[c]))) return result({ error: 'invalid-value' });
+        const before = measure(shop, data), after = measure(shop, Object.assign({}, data, { [key]: Object.assign({}, notes, p.entries) }));
+        if (!before || !after || !(after.limit > 0)) return result({ error: 'no-measure' });
+        Object.assign(out, { before: before.bytes, after: after.bytes, limit: after.limit });
+        if (after.bytes > after.limit * capRatio) return result({ error: 'cap', before: out.before, after: out.after, limit: out.limit });
+        if (aborted) throw new Error('timeout');
+        tx.write(codes.map(c => [c, p.entries[c]]));
+        return result(Object.assign(out, { ok: true }));
+      }), timeoutMs);
+    } catch (e) {
+      aborted = true;
+      if (quotaHit || isQuota(e)) return result({ error: 'quota', quota: true });
+      console.warn('[updateNotesTx] 沒有收到結果，改從伺服器讀回查證', e);
+      const code = (e && e.code) || (e && e.message === 'timeout' ? 'timeout' : 'unknown');
+      if (code === 'permission-denied' || code === 'ec-cloud-denied') return result({ error: 'denied' });
+      const found = await findOps();
+      if (found === null) return result({ error: 'tx-error:' + code, unknown: true });
+      // 一次交易不是全寫就是全沒寫：找得到任何一筆＝已經成功，找不到的是交易裡判斷要跳過的
+      if (!found.length) return result({ error: 'tx-error:' + code, checked: true });
+      return result({ ok: true, added: found, skipped: Object.keys(expect).filter(c => found.indexOf(c) < 0), verified: true, checked: true });
+    }
+    const want = r.ok ? r.added.concat(r.already) : [];
+    if (!want.length) return r;
+    const found = await findOps();
+    r.missing = found === null ? [] : want.filter(c => found.indexOf(c) < 0);
+    r.verified = found !== null && !r.missing.length;
+    return r;
+  };
+  // INS-NOTES-TX-PURE-END
+
   window.__cloudInsightByShop = {
     shops: INSIGHT_SHOPS,
     forKey: (key) => {
@@ -1625,8 +1710,7 @@ try {
       if (INSIGHT_SHOPS.indexOf(shop) < 0 || !insightShopRefs[shop]) return result({ error: 'bad-shop' });
       if (typeof code !== 'string' || !code) return result({ error: 'bad-code' });
       if (typeof applyFn !== 'function') return result({ error: 'bad-applyFn' });
-      const ref = insightShopRefs[shop];
-      const notesKey = 'ec.insight_' + shop + '_notes';
+      const { ref, notesKey } = insightNotesLoc(shop);
       // Firestore 存不了 undefined / 函式（getFirestore 沒開 ignoreUndefinedProperties）→ 寫前先擋，回清楚的錯誤
       const storable = (v) => {
         if (v === undefined || typeof v === 'function' || typeof v === 'symbol') return false;
@@ -1685,7 +1769,70 @@ try {
       try { return await Promise.race([work, timeout]); }
       finally { clearTimeout(timer); }
     },
+    // ── 批次匯入調整（2026-12-30）：說明見上方 INS-NOTES-TX-PURE。開放的通路只看 marketing.js 的 INS_NOTE_IMPORT_SHOPS。
+    //   ⚠ 被唯讀角色防護或本機測試防護擋下時回 undefined，呼叫端一律 r && r.ok。
+    updateNotesTx: insMakeNotesTx({
+      allowed: (shop) => INSIGHT_SHOPS.indexOf(shop) >= 0 && (window.INS_NOTE_IMPORT_SHOPS || []).indexOf(shop) >= 0,
+      io: (shop) => {
+        const { ref, notesKey } = insightNotesLoc(shop);
+        const dataOf = (snap) => (snap.exists() ? (snap.data() || {}) : null);
+        return {
+          notesKey,
+          transact: (fn) => runTransaction(db, (tx) => fn({
+            read: async () => dataOf(await tx.get(ref)),
+            write: (pairs) => tx.update(ref, ...pairs.reduce((a, [code, entry]) => a.concat([new FieldPath(notesKey, code), entry]), [])),
+          })),
+          readServer: async () => dataOf(await getDocFromServer(ref)),
+        };
+      },
+      measure: (shop, data) => (typeof window.__insightDataMeasure === 'function' ? window.__insightDataMeasure(shop, data) : null),
+      isQuota: isQuotaError, capRatio: 0.85, timeoutMs: 30000, readbackMs: 10000,
+    }),
   };
+
+  // 本機測試用（只在 localhost；資料只在記憶體，重新整理就清掉）：__insNoteImportMock(true) 之後，「匯入調整」走同一支交易程式，
+  //   但讀寫的是記憶體裡的複本。模式：'other'＝按下確認後別人先打了前 2 個商品；'timeout'＝有寫進去但沒收到回應；
+  //   'lost'＝沒寫進去也沒收到回應；false＝關掉。
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    let real = null;
+    window.__insNoteImportMock = (mode) => {
+      const api = window.__cloudInsightByShop;
+      if (!mode) { if (real) api.updateNotesTx = real; real = null; window.__insNoteImportMockOn = false; return '模擬模式已關閉'; }
+      if (!real) real = api.updateNotesTx;
+      const clone = (v) => JSON.parse(JSON.stringify(v)), wait = (ms) => new Promise(r => setTimeout(r, ms));
+      const run = insMakeNotesTx({
+        allowed: (shop) => (window.INS_NOTE_IMPORT_SHOPS || []).indexOf(shop) >= 0,
+        io: (shop) => {
+          const { notesKey } = insightNotesLoc(shop), pre = 'ec.insight_' + shop + '_';
+          const all = () => { const d = {}; Object.keys(Store._mem || {}).forEach(k => { if (k.indexOf(pre) === 0) d[k] = Store._mem[k]; }); return clone(d); };
+          return {
+            notesKey,
+            transact: async (fn) => {
+              await wait(800);
+              const data = all();
+              let pairs = [];
+              if (mode === 'other') {
+                const codes = window.__insNoteImportMockCodes || [], now = new Date(Date.now() + 288e5).toISOString().slice(0, 10).replace(/-/g, '/');
+                codes.slice(0, 2).forEach(c => { const e = data[notesKey][c] || { text: '', adjustments: [] }; e.adjustments.push({ date: now, text: '測試：別人先打的', by: 'mock-other', opId: 'mock-' + c }); data[notesKey][c] = e; });
+              }
+              const r = await fn({ read: async () => clone(data), write: (p) => { pairs = clone(p); } });
+              if (mode === 'lost') await wait(60000);
+              pairs.forEach(([c, e]) => { data[notesKey][c] = e; });
+              Store._mem[notesKey] = data[notesKey];
+              if (mode === 'timeout') await wait(60000);
+              return r;
+            },
+            readServer: async () => { await wait(300); return all(); },
+          };
+        },
+        measure: (shop, data) => window.__insightDataMeasure(shop, data),
+        isQuota: isQuotaError, capRatio: 0.85, timeoutMs: 3000, readbackMs: 2000,
+      });
+      api.updateNotesTx = (shop, plan, expect) => { if (window.App && App.isReadOnly && App.isReadOnly()) return Promise.resolve(); window.__insNoteImportMockCodes = Object.keys(expect || {}); return run(shop, plan, expect); };
+      window.__insNoteImportMockOn = true;
+      return '模擬模式：' + mode + '（只改記憶體，不連雲端）';
+    };
+  }
 
   // ============== 任務附圖獨立 collection task_images（避免 app/main 撞 1MB 上限） ==============
   // 一張圖一個 doc（task_images/{imgId}）。base64 截圖動輒數百 KB，

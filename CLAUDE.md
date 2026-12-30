@@ -68,8 +68,9 @@ Firestore。動工前請先讀完本檔與 [PROJECT_MAP.md](PROJECT_MAP.md)、
    判斷防護碼有沒有殘留要看 `grep -c "TEST_NOWRITE v2 結束" js/firebase.js` 是 0（貼上防護碼時才是 1）。
    不要因為 repo 裡沒有防護碼就以為它被移除了、或去補一套測試環境切換。
 2. 在瀏覽器 F12 Console 看到紅字
-   **「TEST_NOWRITE v2 已啟用：37 個物件 / 58 個寫入方法已停用」**，才能放心測。
-   **判斷標準是「物件數對不對」：必須是 37**（2026-12-17 叫貨系統 PR #423 加 `__cloudPurchase`（寫入 `writePaths`、`putDocs`）→ 36 變 37、方法 56 變 58——**防護碼實測**（floor 37、MUST 補 `['__cloudPurchase','writePaths']`、`['__cloudPurchase','putDocs']`；正本 `nowrite.txt` 改前備份 `nowrite.txt.bak-20261217`）。
+   **「TEST_NOWRITE v2 已啟用：37 個物件 / 59 個寫入方法已停用」**，才能放心測。
+   **判斷標準是「物件數對不對」：必須是 37**（2026-12-30 洞察表匯入調整在 `__cloudInsightByShop` 加 `updateNotesTx` → 物件數不變、方法 58 變 59——**防護碼實測**（MUST 補 `['__cloudInsightByShop','updateNotesTx']`；正本 `nowrite.txt` 改前備份在 `ec-tools\_backup_20261230_洞察匯入\`）。
+   再之前：2026-12-17 叫貨系統 PR #423 加 `__cloudPurchase`（寫入 `writePaths`、`putDocs`）→ 36 變 37、方法 56 變 58——**防護碼實測**（floor 37、MUST 補 `['__cloudPurchase','writePaths']`、`['__cloudPurchase','putDocs']`；正本 `nowrite.txt` 改前備份 `nowrite.txt.bak-20261217`）。
    再之前：2026-12-03 酷澎買斷塊 1 加 `__cloudCoupangBuyout`（寫入只有 `writePaths`）→ 35 變 36、方法 55 變 56（floor 36、MUST 補 `['__cloudCoupangBuyout','writePaths']`；正本 `nowrite.txt` 改前備份 `nowrite.txt.bak-20261203`）。
    再之前：2026-11-18 酷澎商品主檔 C2 加 `__cloudCoupangProducts`（寫入只有 `setShop`）→ 34 變 35、方法 54 變 55——**防護碼實測**（floor 35、MUST 補 `['__cloudCoupangProducts','setShop']`；正本 `nowrite.txt` 改前備份 `nowrite.txt.bak-20261118`）。
    再之前：2026-11-06 #436 ④ ⑤ 合併：廣告調整封存加 `__cloudNotesArchive`（寫入 `createMonth`、`commitDelete`、`restoreMonth`）→ 33 變 34、方法 51 變 54——**防護碼實測**（floor 34、MUST 補這三支）。
@@ -101,7 +102,7 @@ Firestore。動工前請先讀完本檔與 [PROJECT_MAP.md](PROJECT_MAP.md)、
    **以實際防護碼輸出為準**；下方 table 的條數也**以工具實際印出的為準**。
    雲端物件全在 firebase.js，boot 就建好，跟 profit.js 何時載入無關。
    唯讀觀測點**不算**進物件數：`window.__profitArchivesReady()`、`window.__profitsCollectionReady()`（#315，profits collection
-   收過伺服器快照就回 true、之後一直是 true）這類都是函式、**刻意不以 `__cloud` 開頭**，不被防護包、不影響 37 / 58 這個基準。
+   收過伺服器快照就回 true、之後一直是 true）這類都是函式、**刻意不以 `__cloud` 開頭**，不被防護包、不影響 37 / 59 這個基準。
    #306 通路負責人存檔走既有的 `__cloudStore.setField`（寫 `ec.adjOwnerTimeline`），**沒有新增雲端物件**。
    開機時會攔到 1 筆既有寫入（`__cloudStore.setField` `['ec.seeded.v5', true]`），屬正常；開機不會有任何 `removeFields`。
    ⚠ 但 `__kpiMigrateToV2` / `__kpiSmokeTest` 這類 profit.js 的 console 函式，要**先進 KPI 或淨利表**
@@ -116,7 +117,7 @@ Firestore。動工前請先讀完本檔與 [PROJECT_MAP.md](PROJECT_MAP.md)、
    `['__cloudPchomeHistory', 'setField']`、`['__cloudPchomeHistory', 'removeFields']`、
    `['__cloudPchomeProducts', 'setField']`、`['__cloudPchomeProducts', 'removeFields']`、
    `['__cloudPchomeRecon', 'setField']`、`['__cloudPchomeRecon', 'removeFields']`、
-   `['__cloudInsightByShop', 'updateNoteTx']`、`['__cloudIssues', 'create']`、`['__cloudIssues', 'update']`、
+   `['__cloudInsightByShop', 'updateNoteTx']`、`['__cloudInsightByShop', 'updateNotesTx']`、`['__cloudIssues', 'create']`、`['__cloudIssues', 'update']`、
    `['__cloudIssueImage', 'setImage']`、`['__cloudIssueImage', 'removeImage']`、
    `['__cloudIssueNotes', 'create']`、`['__cloudIssueNotes', 'update']`、`['__cloudInventory', 'writePaths']`、`['__cloudHealthRules', 'writePaths']`、`['__cloudBooksRecon', 'writePaths']`、`['__cloudShopeePerf', 'setMonth']`、`['__cloudFridayRecon', 'writePaths']`，
    還有 `['__cloudGrowth', 'writePaths']`、`['__cloudOptlog', 'writePaths']`、`['__cloudNotesArchive', 'createMonth']`、`['__cloudNotesArchive', 'commitDelete']`、`['__cloudNotesArchive', 'restoreMonth']`、`['__cloudCoupangProducts', 'setShop']`、`['__cloudCoupangBuyout', 'writePaths']`、`['__cloudPurchase', 'writePaths']`、`['__cloudPurchase', 'putDocs']`，物件下限改 37，否則新物件沒有 fail-loud 保護。
@@ -222,7 +223,7 @@ ESM 有個致命陷阱必須牢記：
 5. **開站加速第二包（2026-11-26，firebase.js）**：開站就訂閱的 23 份文件（app/profit、PChome×5、博客來、FriDay、growth×4、optlog×11，約 4.5 MB）
    原地用 `__bootDefer(名稱, () => …)` 包起來（訂閱內容一字不改），等三條觸發取先到的、只跑一次：app.js 第一批 app/main 快照發的 `mainFirstSnapshot`、
    `__setupCloud` 失敗發的 `cloudSetupFailed`、保險 20 秒。🔴 **新增開站訂閱要嘛放進 `__bootDefer`，要嘛確定它很小、登入就需要**（`scripts/boot-subs-defer.test.cjs` 會數 23 份）。
-   - 唯讀觀測點（不以 `__cloud` 開頭，防護碼仍是 37／58）：`__bootSubsReady()`（`{started, reason, ranAt, done, pending}`）、`__bootSubsWhenReady(ms)`（不 reject）、
+   - 唯讀觀測點（不以 `__cloud` 開頭，防護碼仍是 37／59）：`__bootSubsReady()`（`{started, reason, ranAt, done, pending}`）、`__bootSubsWhenReady(ms)`（不 reject）、
      `__profitDocReady()`（＝app/profit 收到真快照）。本機測試 `__bootSubsSlowMock(秒|false)`（只在 localhost，重新整理才生效）。
    - **`__ensureProfit` 多等一件事**：profit.js 照舊馬上 import，但 `__profitReady` 要等 23 份到齊（最多 `PROFIT_BOOT_SUBS_WAIT_MS`＝15 秒，逾時照常放行、Console 列出還沒到的）。
      所以淨利表、KPI、PChome、工作日誌、健檢在資料到之前維持既有的「…載入中」佔位，profit.js 看到的狀態跟改版前一樣。
@@ -236,7 +237,7 @@ ESM 有個致命陷阱必須牢記：
 - 在 firebase.js 開頭，用 Firebase Authentication（第 4 行 import）。**現在的登入方式還沒換**，正式站沒有人有 Firebase 登入；這裡只是之後上鎖要用的底層。
 - 四個方法：`ready()`（等 Firebase 確認這台有沒有登入過，回 `{uid,email}` 或 null）、`currentUser()`（同一個內容，不等）、
   `project()`（`{projectId, isTest}`）、`restFetch(url, init)`。
-- 🔴 **名字不可以用 `__cloud` 開頭**：唯讀防護與 TEST_NOWRITE 會把它的方法換成空的。所以它不算進 37／58，也不受本機防寫保護。
+- 🔴 **名字不可以用 `__cloud` 開頭**：唯讀防護與 TEST_NOWRITE 會把它的方法換成空的。所以它不算進 37／59，也不受本機防寫保護。
 - 🔴 **直接連 Firestore REST 一律走 `__ecAuth.restFetch`**，不要自己 `fetch`；專案名稱從 `project().projectId` 拿，不要寫死。
   有登入就帶登入憑證；沒登入就原封不動送出；有登入但拿不到憑證就丟錯、不送。只能連目前專案的 Firestore，其他網址丟錯。
 - **測試專案**：只有 `localhost`／`127.0.0.1` 的 **port 8002** 連 `ec-login-test`，畫面上方有固定橫幅；其他一律正式專案，沒有網址參數或開關。用 `ec-serve-test` 起站。
@@ -327,6 +328,13 @@ ESM 有個致命陷阱必須牢記：
   沒有「本機待同步」、也沒有洞察表的「☁ 同步雲端」鈕了。新增帶 `opId`（沒確認的輸入重按沿用同一個，交易重跑不會重複）；
   長期備註只在失焦 / 關窗時寫，帶 `base` 做 compare-and-set（別人剛改過就不蓋、提示）。
   詳細的寫入期間畫面、提示文字、草稿（`ec.insightNoteDrafts`）見 marketing.js `openInsightNoteModal` 與 `_insNoteResultMsg`。
+  - **匯入調整**（2026-12-30；工具列「📥 匯入調整」）：🔴 開放的通路只有 marketing.js `INS_NOTE_IMPORT_SHOPS` 一份清單（目前只有玩樂），按鈕、開窗、確認、`updateNotesTx` 都看它；開放其他通路只改這裡。
+    - Excel 第一個分頁讀「編號」「調整內容」兩欄（編號照畫面文字讀，前面的 0 不掉）；先預覽，按確認才寫。今天已有調整、對不到母表、檔案內重複、空白的不匯入。沒有取代模式。
+    - 寫入只有 `updateNotesTx(shop, plan, expect)`（firebase.js `INS-NOTES-TX-PURE`）：一批＝一個交易，讀雲端最新內容 → marketing.js `insImpTxPlan` 再判斷一次 → 只用 FieldPath 寫回這批商品（新增共用 `_insNoteApplyOp`）→ 從伺服器讀回，每個 `opId` 都在才算成功。
+      🔴 不可以改成連續呼叫 `updateNoteTx`。整份文件匯入後超過 85% 就整批不寫（`error:'cap'`）；逾時先讀回查證，`checked:true`＝雲端沒有、`unknown:true`＝連查證都讀不到。被防護擋下回 `undefined` → 一律 `r && r.ok`。
+    - `opId` 由通路＋日期（台灣時間）＋編號＋內容算出（`insImpOpId`），重按、關窗重匯同一份都不會重複新增。
+    - 🔴 調整紀錄存在哪裡只由 firebase.js `insightNotesLoc(shop)` 決定（`updateNoteTx`、`updateNotesTx` 共用），之後拆檔（#623）改這裡；讀取端（`Store.get('ec.insight_*_notes')`）要另外接。
+    - 本機測試 `__insNoteImportMock(true|'other'|'timeout'|'lost'|false)`：只在 localhost，只改記憶體。node 測試 `scripts/insight-note-import.test.cjs`。
   - **四個欄位的形狀**（2026-11-19 盤點；上傳三種都是 `Store.set` 整個欄位覆蓋、當下直接寫雲端，沒有 dirty／待同步）：
     - `_master`＝`{ byCode:{ 品號:{ id, name, mocbicName } }, sheet, rawRows, headers, uploadedAt, uploadedBy }`。母表上傳是合併式：同品號覆蓋、新品號加入、**舊品號不會被拿掉**（一份檔一次寫四個通路）。
     - `_weeks`＝陣列（新→舊，最多 4 格，可能有 null 槽）：`{ products:[{ code, name, stock, demand, revenue, profit, qty }], period, periodKey, rawRows, uploadedAt, uploadedBy }`。上傳「上週」而且期間不同時往後推一格、截成 4 格；第 4 格是隱藏的（算「上上上週」分類）。每週另有選填的 `perfPack`（那一週的曝光、點擊率、轉換率，見下方「每週曝光」）。
@@ -499,7 +507,7 @@ ESM 有個致命陷阱必須牢記：
       一次 `writePaths`：`schema`、`['bills',月]`（`cupBuyoutBillRecord`）＋雲端還沒有的 SEED 對照。結果訊息分四種：成功（已讀回確認）、讀回不一致、讀回失敗、被唯讀／本機防護擋下。
     - **SKU 對照**：報表表格原廠編號欄的 ✎（`cupBuyMapSave`）：自動轉大寫、去前後空白、中間不能有空白、≤40 字（`cupBuyoutMapCheck`）；成本表沒有這個編號要再按一次「存」確認。寫 `['map',sku]`（第一次也帶 SEED）。
     - 唯讀：`cupBuyConfirmSave`、`cupBuyMapSave` 第一行 `_roSyncBlocked`，也在 app.js `__RO_WRITE_RE`；其他（切分頁、選檔、填日期、匯出）是檢視。
-    - 本機測試 `__cupBuyoutMock(true|'readback-fail'|'readback-error'|'blocked'|false)`：只在 localhost／127.0.0.1 定義，換成記憶體裡的假物件（畫面上方「模擬模式」橫幅），重新整理就清掉。沒有新增雲端物件或寫入方法（本機防寫仍是 37／58）。
+    - 本機測試 `__cupBuyoutMock(true|'readback-fail'|'readback-error'|'blocked'|false)`：只在 localhost／127.0.0.1 定義，換成記憶體裡的假物件（畫面上方「模擬模式」橫幅），重新整理就清掉。沒有新增雲端物件或寫入方法（本機防寫仍是 37／59）。
   - **KPI 帶入**（塊 3，profit.js；純函式 `coupangBuyoutKpiFromBill(月, doc, costMap)` 在 CUP-BUYOUT-PURE）：KPI 填寫模式酷澎群組「從淨利表帶入」旁邊多一顆「從買斷帳單帶入」（`kpiCoupangBuyoutAutoFill`）。**不加進 `KPI_COUPANG_SHOPS`／`KPI_COUPANG_PROFIT_SHOP`**，用 `KPI_COUPANG_BUYOUT_SHOP`＋`KPI_COUPANG_BUYOUT_AUTO_FIELDS`（qty／rev／cost／fee）。
     - 只寫 ≥ 2026-07（`KPI_COUPANG_SINCE`）、帳月有帳單的月份；稅金不寫（公式）；fee 寫 0（填寫進度把空白當沒填，健檢 `_hlFillDone` 要四格齊）。任何 SKU 缺對照／缺成本 ⇒ 整組不帶入、預覽列出 SKU＋「到買斷分頁補」（`kpiCoupangBuyoutGoFix`），不部分帶入。成本表還沒到 ⇒ 等（最多 15 秒）。
     - 2026-10 沒有明細：`KPI_COUPANG_BUYOUT_NOBILL_NOTE` 預覽提示手填 8,217（未稅 7,826＋稅 391），不寫。
@@ -564,7 +572,7 @@ ESM 有個致命陷阱必須牢記：
   - 推送：讀雲端 → 合併 → 寫前再讀 → `setField` → 讀回比對；全部成立才寫回本機、更新基準、清待推。🔴 存主檔要走 `pchomeSaveProducts`，不可以直接 `setField('list')`。
   - 純函式在 profit.js `PCH-PROD-MERGE-PURE-BEGIN/END`，node 測試 `scripts/pchome-products-merge.test.cjs`（`PCHOME_BACKUP_DIR` 指到備份資料夾時用真實資料）。對帳資料另有逐月合併，見下一點。
   - 回滾＝還原這個 commit；基準 key 留著無害。舊分頁仍是整份覆蓋，部署後要請大家重新整理。
-- **PChome 對帳資料同步＝逐月合併**（#614；`app/pchome_recon` 欄位 `data`＝`{ 帳務月: {…} }`，雲端形狀沒變，沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：
+- **PChome 對帳資料同步＝逐月合併**（#614；`app/pchome_recon` 欄位 `data`＝`{ 帳務月: {…} }`，雲端形狀沒變，沒有新增雲端物件或寫入方法，本機防寫仍是 37／59）：
   - 月份取聯集，**絕不刪月份**。每個月拆兩部分各自判斷：「對帳檔」（期間、segments、匯出時間、上傳時間、ts）與「對帳單」（手填的 A/B/C/D/F／備註）。
   - 對帳檔：內容相同用匯出時間較新的；不同就比匯出時間、再比上傳時間。對帳單：內容相同不處理；只有一邊有就用有的；不同比 `更新時間`。分不出新舊＝衝突。
   - 不認得的欄位算在對帳檔那一部分（跟著選中的那一邊走）；只有一邊有的一律保留、不算內容不同。🔴 新增手填的欄位要放在 `對帳單` 裡面，放在外層會被當成對帳檔的內容。
@@ -694,7 +702,7 @@ ESM 有個致命陷阱必須牢記：
   - 🔴 沒有新的寫入路徑：一筆紀錄的內容只由 `_adjNewEntry` 產生（手打 `submitProfitNote` 共用），存檔走 `saveNotes`（`code` 可以是一串品號，一欄只存一次），只存本機＋標待同步，不自動同步。
   - 🔴 `saveNotes` 本機寫失敗也會登記品號級 dirty，之後同步會把那些品號在雲端的舊紀錄當成刪除。所以整批存之前一定先 `_adjImpSpaceOk` 試寫（放不下 ⇒ 整批不寫、不登記），存完 `_adjImpVerify` 讀回、不對就 `_adjImpRestore` 還原。新增整批存調整的功能要照做。
   - 重新整理前打的、還沒同步的調整，畫面是雲端版 ⇒ 擋下、請先同步（不然會被蓋掉）。這時要停在蝦皮那一期按同步，從 MOMO 頁同步不會帶廣告調整（既有行為）。
-  - 純函式 `ADJ-IMPORT-PURE-BEGIN/END`，node 測試 `scripts/adj-import.test.cjs`（手打路徑拿改版前 `38e4d26` 逐步比對 localStorage）。沒有新增雲端物件，本機防寫仍是 37／58。
+  - 純函式 `ADJ-IMPORT-PURE-BEGIN/END`，node 測試 `scripts/adj-import.test.cjs`（手打路徑拿改版前 `38e4d26` 逐步比對 localStorage）。沒有新增雲端物件，本機防寫仍是 37／59。
 - 蝦皮報表持久 dirty 登記（#428 方案 A；開關 profit.js 開頭 `_REPORT_DIRTY_GATE`）：
   - **同步只推登記過的報表**：localStorage 有 ≠ 待推。登記是 `ec_report_dirty`＝`{ 報表 key: 存檔當下的 ts }`（沒有 ts 的舊報表記 0）；key 名含 dirty，一鍵釋出空間會自動保護。
   - **寫入**：只有 `lsSave` 登記，而且先登記再寫報表（報表寫不進去時登記還在）。
@@ -731,7 +739,7 @@ ESM 有個致命陷阱必須牢記：
     讀不到雲端或只有快取回應＝下次再比（🔴 不能當成雲端沒有）。**本機資料一律不刪**。唯讀帳號不比。登記內容損毀＝清空並拿掉旗標，重新比對。開酷澎預覽前會等比對最多 8 秒（`_cupRdSettle`）。
   - **回滾**：沒有開關，要還原 `2d37af4` 再部署；還原後 sweep 回到「本機有就推」，舊電腦按蝦皮鈕又會把舊退貨推上去。
   - **已知限制**：兩台同改同一份是後推者贏。部署時要請大家重新整理：舊分頁存的不會登記，比對完成後也不會再撿到，要重新上傳。
-  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：`__cupDirtyState()`。純函式在 profit.js `CUP-DIRTY-PURE-BEGIN/END`，node 測試 `scripts/coupang-dirty.test.cjs`。
+  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／59）：`__cupDirtyState()`。純函式在 profit.js `CUP-DIRTY-PURE-BEGIN/END`，node 測試 `scripts/coupang-dirty.test.cjs`。
 - 蝦皮鈕只推蝦皮（#575 第 2A 塊，2026-12-21；純函式 profit.js `SHOPEE-ONLY-PURE-BEGIN/END`，node 測試 `scripts/shopee-only-sync.test.cjs`）：
   - `syncToCloud` 沒傳 `allowKeys`＝蝦皮鈕：歸屬是 momo／coupang／pchome 的一律不推、登記不清，收尾提示各頁還有幾筆。掃描剛撿進來的立刻放回去，這次開頁存過的留在待推。有傳 `allowKeys` 的（各預覽、MO+ 自動推）照舊。
   - 🔴 新增通路或新的 key 要改 `_pendingKeyOwner`。歸屬不明（含分析／成長／測試規則）照推；過濾一律寫「排除其他三個通路」，不可以寫「只留 shopee」，會無聲漏推。
@@ -756,7 +764,7 @@ ESM 有個致命陷阱必須牢記：
     讀不到或只有快取、比對期間又存過、沒有存穩、唯讀 ⇒ 不解除。MO+ 兩條自動推不走這支。
   - **已知限制**：重傳跟雲端一樣的檔，鈕會先亮，開一次預覽才暗。舊分頁讀得懂 `savedAt`，但它自己存的不登記，要等新版進 MOMO 頁比對。
   - **回滾**：還原 #609 的合併再部署（要 bump 版號）；登記與指紋留在本機無害，但之後重新上線前要考慮換 key 名（回滾期間存的檔不會更新登記）。
-  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／58）：`__momoUpState()`。
+  - 除錯（唯讀，不以 `__cloud` 開頭、沒有新增雲端物件或寫入方法，本機防寫仍是 37／59）：`__momoUpState()`。
 - MOMO 商品主檔本機壓縮（docs/plan-momo-compress.md §8 第 1 塊＝讀取端相容 LZ1、§9 第 2 塊＝寫入壓縮＋就地壓縮；firebase.js 的 hook 是可選的第 3 塊，還沒做）：
   - 範圍只有 `ec_momo_products|<通路>` 與 `ec_momo_products_lastpushed|<通路>`；`ec_momo_cost_by_origin`（含 `_meta`）不壓（#175，firebase.js 直接 `JSON.parse` 它）。
   - 讀：一律走 `_momoLsRead(k, 'array'|'sigmap')` / `_momoLsReadNote`（回 `{state:'absent'|'ok'|'bad'}`；舊 JSON 不檢查形狀＝跟改版前逐字相同）。

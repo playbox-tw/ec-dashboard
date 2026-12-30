@@ -3215,6 +3215,30 @@ button.hl-pending-item:hover, button.hl-pending-item:focus-visible { color: var(
 .ins-pm-warn { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--text); font-size: 12px; }
 .ins-wp-shop-warn { border-left: 3px solid var(--danger); color: var(--danger); font-weight: 700; }
 .ins-pm-replace { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--info-soft); color: var(--text); font-size: 12px; }
+/* 洞察表「匯入調整」視窗（marketing.js _insImpRender） */
+.ins-imp-open { padding: 6px 12px; font-size: 12px; }
+#ins-imp { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.6; color: var(--text); }
+.ins-imp-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--text-muted); }
+.ins-imp-facts b { color: var(--text); overflow-wrap: anywhere; }
+.ins-imp-help { margin: 0; }
+.ins-imp-msg { display: block; padding: 8px 12px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.ins-imp-msg.is-ok { background: var(--success-soft); }
+.ins-imp-msg.is-warn { background: var(--warn-soft); }
+.ins-imp-msg.is-bad { background: var(--danger-soft); }
+.ins-imp-list { border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ins-imp-list > summary { padding: 8px 12px; font-weight: 600; cursor: pointer; }
+.ins-imp-list.ins-imp-imp > summary { color: var(--primary); }
+.ins-imp-list.ins-imp-dup > summary, .ins-imp-list.ins-imp-unknown > summary { color: var(--danger); }
+.ins-imp-scroll { max-height: 220px; overflow: auto; border-top: 1px solid var(--border); }
+.ins-imp-scroll table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ins-imp-scroll th, .ins-imp-scroll td { padding: 5px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.ins-imp-scroll th { position: sticky; top: 0; background: var(--surface); color: var(--text-muted); font-weight: 600; white-space: nowrap; }
+.ins-imp-scroll td:first-child { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ins-imp-code { white-space: nowrap; }
+.ins-imp-ftr { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
+.ins-imp-pick { cursor: pointer; }
+.ins-imp-pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.ins-imp-pick:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* 通路健檢：蝦皮動銷率沒有數字時，細項裡的那行原因 */
 .hl-st-note { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
 /* 通路健檢逐月表：MOMO 動銷率列下面的「以商品頁算」對照小字 */
