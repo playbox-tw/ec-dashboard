@@ -55,7 +55,7 @@ ok(['好麻吉.xlsx', '酷澎玩樂.xlsx', 'pchome_1.xlsx', 'mo+玩樂.xlsx'].ev
 // ── ② 假 Firestore ──
 const FE = (code) => Object.assign(new Error(code), { name: 'FirebaseError', code });
 function server(doc) {
-  const S = { doc: clone(doc), ver: 0, attempts: 0, writes: [], beforeCommit: null, commit: null, readFail: false };
+  const S = { doc: clone(doc), ver: 0, attempts: 0, writes: [], beforeCommit: null, commit: null, readFail: false, reads: 0, stale: null, staleN: 0, readErr: null };
   S.other = (fn) => { const d = clone(S.doc); fn(d[KEY]); S.doc = d; S.ver++; };
   S.api = make({
     allowed: s => P.INS_NOTE_IMPORT_SHOPS.indexOf(s) >= 0,
@@ -72,9 +72,9 @@ function server(doc) {
           put(); return r;
         }
       },
-      readServer: async () => { if (S.readFail) throw FE('unavailable'); return clone(S.doc); } }),
+      readServer: async () => { S.reads++; if (S.readErr) throw S.readErr(); if (S.readFail) throw FE('unavailable'); return clone(S.stale && S.reads <= S.staleN ? S.stale : S.doc); } }),
     measure: (s, d) => ({ bytes: M.profitDocMeasure(d, 'app/insight_' + s).bytes, limit: M.PROFIT_DOC_LIMIT_BYTES }),
-    isQuota: e => !!e && e.code === 'resource-exhausted', capRatio: 0.85, timeoutMs: 80, readbackMs: 60,
+    isQuota: e => !!e && e.code === 'resource-exhausted', capRatio: 0.85, timeoutMs: 80, readbackMs: 400,
   });
   return S;
 }
@@ -120,6 +120,35 @@ const cnt = (S, c) => ((S.doc[KEY][c] || {}).adjustments || []).length;
     const r2 = await press(S, [it('A1', '測試')]); ok(r2.ok && r2.already.length === 1 && cnt(S, 'A1') === 1, '網路恢復後重按：不重複'); }
   { const S = server(base()); S.readFail = true; const r = await press(S, [it('A1', '測試')]); ok(r.ok && !r.verified && !P.insImpResult(r).ok && P.insImpResult(r).again, '寫了但讀回失敗：不顯示已匯入'); }
   { const S = server(base()); S.commit = (put, r) => r; const r = await press(S, [it('A1', '測試')]); eq(r.missing, ['A1'], '讀回少了：列出編號'); ok(!P.insImpResult(r).ok, '讀回少了：不顯示已匯入'); }
+  // ── 讀回讀到舊版（2026-12-30 正式站誤報「寫入後核對不符」）──
+  const staleServer = (n) => { const S = server(base()); S.stale = clone(S.doc); S.staleN = n; return S; };
+  { const S = staleServer(2), r = await press(S, [it('A1', '測試'), it('A2', '測試')]);
+    ok(r.ok && r.verified && !r.missing.length && P.insImpResult(r).title === '已匯入 1 筆' && P.insImpResult(r).ok, '前 2 次讀到舊版、第 3 次讀到：已匯入'); ok(S.reads === 3 && S.writes.length === 1, '讀 3 次、只寫 1 次', S.reads + '/' + S.writes.length); }
+  { const S = staleServer(1e9), t = Date.now(), r = await press(S, [it('A1', '測試')]), ms = Date.now() - t;
+    eq(r.missing, ['A1'], '一直讀到舊版：最後才說核對不符'); ok(P.insImpResult(r).title === '寫入後核對不符' && P.insImpResult(r).again, '訊息不變、可以再按'); ok(S.reads >= 4 && ms >= 250 && ms < 600, '在時限內重試', S.reads + ' 次 ' + ms + ' ms'); }
+  { const S = staleServer(2); S.commit = async (put) => { put(); await wait(100000); }; const r = await press(S, [it('A1', '測試'), it('A2', '測試')]);
+    ok(r.ok && r.verified && r.checked && S.reads === 3, '逾時、先讀到舊版再讀到新版：算成功，不會說沒有寫入'); eq([r.added, r.skipped], [['A1'], ['A2']], '逾時查證：成功與跳過都列對'); }
+  { const S = server(base()); S.commit = (put) => { setTimeout(put, 150); return wait(100000); }; const r = await press(S, [it('A1', '測試')]); ok(r.ok && r.checked && S.reads > 1, '逾時後才寫進去：查證期間等到了'); }
+  { const S = server(base()); S.commit = () => wait(100000); await press(S, [it('A1', '測試')]); ok(S.reads >= 4, '真的沒寫進去：重試完才說沒有寫入', S.reads); }
+  { const S = server(base()); await press(S, [it('A1', '測試')]); S.doc[KEY].A3.adjustments = []; S.commit = () => wait(100000); const r = await press(S, [it('A1', '測試'), it('A3', '測試')]);
+    ok(!r.ok && r.checked, '逾時時只找到先前寫過的：不算這次成功'); }
+  { const S = server(base()); S.commit = async (put) => { put(); S.other(o => { delete o.A3; }); await wait(100000); }; const r = await press(S, [it('A1', '測試'), it('A3', '測試')]);
+    ok(r.ok && r.checked && r.added.join() === 'A1', '逾時、寫進去後別人刪掉其中一筆：不會說沒有寫入'); }
+  { const S = server(base()); S.readErr = () => FE('resource-exhausted'); const r = await press(S, [it('A1', '測試')]);
+    ok(r.ok && !r.verified && !r.quota && S.reads === 1 && P.insImpResult(r).title === '還沒確認完成', '寫完、讀回時額度用完：不重試、不說沒有寫入'); }
+  { const S = server(base()); S.readErr = () => FE('resource-exhausted'); S.commit = async (put) => { put(); throw FE('unavailable'); }; const r = await press(S, [it('A1', '測試')]);
+    ok(!r.ok && r.unknown && !r.quota && S.reads === 1 && P.insImpResult(r).title === '不確定有沒有寫入', '斷線又遇到額度用完：說不確定'); }
+  { const S = server(base()); S.readErr = () => FE('permission-denied'); const r = await press(S, [it('A1', '測試')]); ok(r.ok && !r.verified && S.reads === 1, '讀回被拒絕：不重試'); }
+  { const S = server(base()); let k = 0; S.readErr = () => { if (++k >= 2) S.readErr = null; return FE('unavailable'); }; const r = await press(S, [it('A1', '測試')]); ok(r.ok && r.verified && S.reads === 3, '讀回先斷線 2 次再恢復：已匯入'); }
+
+  // 正式的 readServer：用假的 runTransaction（照 SDK：回呼成功就送 commit，非 FirebaseError 不重跑）
+  { const src = cut(fb, 'readServer: async () => {\n            const stop', '\n          },\n        };') + '\n          }';
+    const mkRead = (tx, st) => new Function('runTransaction', 'db', 'ref', 'dataOf', 'return ({ ' + src + ' }).readServer;')(async (db, fn, opt) => { st.opt = opt; st.runs++; const r = await fn(tx); st.commits++; return r; }, {}, 'REF', s => s);
+    const st = { runs: 0, commits: 0 }, wr = () => { throw new Error('不可以寫'); };
+    eq(await mkRead({ get: async r => ({ got: r }), set: wr, update: wr, delete: wr }, st)(), { got: 'REF' }, 'readServer：把交易裡讀到的內容帶出來');
+    ok(st.runs === 1 && st.commits === 0 && st.opt.maxAttempts === 1, 'readServer：中止、沒有送 commit');
+    let err = null; try { await mkRead({ get: async () => { throw FE('resource-exhausted'); } }, { runs: 0, commits: 0 })(); } catch (e) { err = e; } ok(err && err.code === 'resource-exhausted', 'readServer：真的錯誤照樣丟出來'); }
+
   // 容量
   { const big = base(); const lim = M.PROFIT_DOC_LIMIT_BYTES; big.pad = 'x'.repeat(Math.floor(lim * 0.8)); const S = server(big), snap = JSON.stringify(S.doc);
     const r = await press(S, [it('A1', '測'.repeat(15000)), it('A3', '測'.repeat(5000))]);
@@ -146,7 +175,7 @@ const cnt = (S, c) => ((S.doc[KEY][c] || {}).adjustments || []).length;
   const guard = cut(app, 'function __installReadonlyCloudGuard', 'function __roIsWriteEl');
   ok(!/updateNotesTx/.test(guard), 'updateNotesTx 沒有被放進唯讀的放行名單');
   ok(/updateNotesTx: insMakeNotesTx\(\{\n\s+allowed: \(shop\) => [^\n]*INS_NOTE_IMPORT_SHOPS[^\n]*\n/.test(fb), '雲端方法看同一份通路清單');
-  ok(/capRatio: 0\.85, timeoutMs: 30000/.test(fb) && /getDocFromServer\(ref\)/.test(cut(fb, 'updateNotesTx: insMakeNotesTx', '  };')), '正式設定：85%、讀回走伺服器');
+  { const real = fb.slice(fb.indexOf('updateNotesTx: insMakeNotesTx'), fb.indexOf('// 本機測試用（只在 localhost；資料只在記憶體')); ok(/capRatio: 0\.85, timeoutMs: 30000, readbackMs: 10000/.test(real) && !/getDocFromServer|await getDoc\(/.test(real), '正式設定：85%、讀回最多 10 秒、不用 getDocFromServer'); }
   ok(cut(fb, 'const insightNotesLoc', ';').includes("_notes'") && !/'ec\.insight_' \+ shop \+ '_notes'/.test(cut(fb, 'updateNoteTx: async', '// ── 批次匯入調整')), '位置只由 insightNotesLoc 決定');
 
   console.log((fail ? '❌' : '✅') + ` insight-note-import：${pass} 過、${fail} 失敗`);

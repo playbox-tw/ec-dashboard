@@ -1598,14 +1598,17 @@ try {
   //   回 { entries:{ 品號: 新內容 }, added:[品號], already:[品號], skipped:[品號] }。只寫回 entries 裡的品號。
   // expect＝{ 品號: opId }：這一批全部的識別碼，寫完（或逾時）從伺服器讀回來核對用。
   // io(shop)＝{ notesKey, transact(fn), readServer() }；fn 拿到 { read(), write([[品號, 內容]…]) }，read／readServer 回整份內容或 null。
+  //   🔴 readServer 不可以用 getDocFromServer：這份文件有訂閱，SDK 會直接拿訂閱手上的內容，交易剛寫完時是舊版（v1004 正式站誤報「核對不符」）。
   // 回傳 { ok, added, already, skipped, verified, missing, checked, error, quota, unknown, before, after, limit }：
   //   ok＝雲端已是期望狀態；verified＝從伺服器讀回、每個 opId 都在；error 'cap'＝匯入後會超過 capRatio，整批沒寫。
   //   checked:true＋error＝逾時或斷線後讀回查證，這批不在雲端；unknown:true＝連查證都讀不到。
-  const insMakeNotesTx = ({ allowed, io, measure, isQuota, capRatio, timeoutMs, readbackMs }) => async (shop, plan, expect) => {
+  const insMakeNotesTx = ({ allowed, io, measure, isQuota, capRatio, timeoutMs, readbackMs }) => async (shop, planFn, expect) => {
     const result = (o) => Object.assign({ ok: false, added: [], already: [], skipped: [], verified: false, missing: [], checked: false, error: null, quota: false, unknown: false }, o);
     if (!allowed(shop)) return result({ error: 'shop-closed' });
-    if (typeof plan !== 'function' || !expect || typeof expect !== 'object') return result({ error: 'bad-plan' });
+    if (typeof planFn !== 'function' || !expect || typeof expect !== 'object') return result({ error: 'bad-plan' });
     const box = io(shop), key = box.notesKey;
+    let planned = null;   // 最近一次交易打算寫什麼；逾時後查證用
+    const plan = (notes) => (planned = planFn(notes));
     const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
     const storable = (v) => {
       if (v === undefined || typeof v === 'function' || typeof v === 'symbol') return false;
@@ -1613,20 +1616,28 @@ try {
       return isMap(v) ? Object.keys(v).every(k => storable(v[k])) : true;
     };
     const limited = (p, ms) => { let t = null; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t)); };
-    // 哪些 opId 已經在雲端；讀不到回 null
-    const findOps = async () => {
-      for (let i = 0; i < 2; i++) {
+    // 哪些 opId 已經在雲端。want 有缺就隔一下再讀，總共最多 readbackMs（正式 10 秒）；回最後一次讀到的結果，最後一次讀不到回 null。
+    //   額度用完、權限被拒再讀也一樣，不重試。
+    const findOps = async (want) => {
+      const end = Date.now() + readbackMs;
+      let found = null;
+      for (let gap = readbackMs / 20; ; gap = Math.min(gap * 2, readbackMs / 5)) {
         try {
-          const data = await limited(box.readServer(), readbackMs);
-          if (!data) continue;
-          const notes = isMap(data[key]) ? data[key] : {};
-          return Object.keys(expect).filter(c => {
+          const data = await limited(box.readServer(), Math.min(readbackMs / 2, end - Date.now()));
+          const notes = data && isMap(data[key]) ? data[key] : {};
+          found = !data ? null : Object.keys(expect).filter(c => {
             const e = Object.prototype.hasOwnProperty.call(notes, c) ? notes[c] : null;
             return !!e && Array.isArray(e.adjustments) && e.adjustments.some(a => a && a.opId === expect[c]);
           });
-        } catch (e) { console.warn('[updateNotesTx] 讀回失敗', e); }
+        } catch (e) {
+          console.warn('[updateNotesTx] 讀回失敗', e);
+          found = null;
+          if (isQuota(e) || (e && (e.code === 'permission-denied' || e.code === 'ec-cloud-denied'))) return null;
+        }
+        if (found && want.every(c => found.indexOf(c) >= 0)) return found;
+        if (end - Date.now() < gap + readbackMs / 10) return found;   // 剩下的時間不夠再讀一次
+        await new Promise(res => setTimeout(res, gap));
       }
-      return null;
     };
     let aborted = false, quotaHit = false, r;
     try {
@@ -1658,15 +1669,17 @@ try {
       console.warn('[updateNotesTx] 沒有收到結果，改從伺服器讀回查證', e);
       const code = (e && e.code) || (e && e.message === 'timeout' ? 'timeout' : 'unknown');
       if (code === 'permission-denied' || code === 'ec-cloud-denied') return result({ error: 'denied' });
-      const found = await findOps();
+      const need = planned ? planned.added.concat(planned.already) : Object.keys(expect);
+      const found = await findOps(need);
       if (found === null) return result({ error: 'tx-error:' + code, unknown: true });
-      // 一次交易不是全寫就是全沒寫：找得到任何一筆＝已經成功，找不到的是交易裡判斷要跳過的
-      if (!found.length) return result({ error: 'tx-error:' + code, checked: true });
+      // 一次交易不是全寫就是全沒寫：這次要新增的一筆都不在（只找到先前寫過的）＝沒寫；找得到任何一筆＝已經成功，其餘是交易裡判斷要跳過的
+      const mine = planned && planned.added.length ? planned.added : need;
+      if (!mine.some(c => found.indexOf(c) >= 0)) return result({ error: 'tx-error:' + code, checked: true });
       return result({ ok: true, added: found, skipped: Object.keys(expect).filter(c => found.indexOf(c) < 0), verified: true, checked: true });
     }
     const want = r.ok ? r.added.concat(r.already) : [];
     if (!want.length) return r;
-    const found = await findOps();
+    const found = await findOps(want);
     r.missing = found === null ? [] : want.filter(c => found.indexOf(c) < 0);
     r.verified = found !== null && !r.missing.length;
     return r;
@@ -1782,7 +1795,15 @@ try {
             read: async () => dataOf(await tx.get(ref)),
             write: (pairs) => tx.update(ref, ...pairs.reduce((a, [code, entry]) => a.concat([new FieldPath(notesKey, code), entry]), [])),
           })),
-          readServer: async () => dataOf(await getDocFromServer(ref)),
+          // 交易裡的 tx.get 直接送 BatchGetDocuments 給伺服器，不經過訂閱與本機快取。讀完就丟固定的錯誤中止：
+          //   只讀的交易照樣會送一次 Commit（verify），中止就不送；不是 FirebaseError，SDK 不會重跑。
+          readServer: async () => {
+            const stop = new Error('read-only');
+            let data = null;
+            try { await runTransaction(db, async (tx) => { data = dataOf(await tx.get(ref)); throw stop; }, { maxAttempts: 1 }); }
+            catch (e) { if (e !== stop) throw e; }
+            return data;
+          },
         };
       },
       measure: (shop, data) => (typeof window.__insightDataMeasure === 'function' ? window.__insightDataMeasure(shop, data) : null),
@@ -1792,7 +1813,7 @@ try {
 
   // 本機測試用（只在 localhost；資料只在記憶體，重新整理就清掉）：__insNoteImportMock(true) 之後，「匯入調整」走同一支交易程式，
   //   但讀寫的是記憶體裡的複本。模式：'other'＝按下確認後別人先打了前 2 個商品；'timeout'＝有寫進去但沒收到回應；
-  //   'lost'＝沒寫進去也沒收到回應；false＝關掉。
+  //   'lost'＝沒寫進去也沒收到回應；'stale'＝有寫進去，但前 2 次讀回是寫入前的內容；false＝關掉。
   if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
     let real = null;
     window.__insNoteImportMock = (mode) => {
@@ -1800,6 +1821,7 @@ try {
       if (!mode) { if (real) api.updateNotesTx = real; real = null; window.__insNoteImportMockOn = false; return '模擬模式已關閉'; }
       if (!real) real = api.updateNotesTx;
       const clone = (v) => JSON.parse(JSON.stringify(v)), wait = (ms) => new Promise(r => setTimeout(r, ms));
+      let stale = null;   // { data, left }
       const run = insMakeNotesTx({
         allowed: (shop) => (window.INS_NOTE_IMPORT_SHOPS || []).indexOf(shop) >= 0,
         io: (shop) => {
@@ -1817,16 +1839,21 @@ try {
               }
               const r = await fn({ read: async () => clone(data), write: (p) => { pairs = clone(p); } });
               if (mode === 'lost') await wait(60000);
+              if (mode === 'stale') stale = { data: all(), left: 2 };
               pairs.forEach(([c, e]) => { data[notesKey][c] = e; });
               Store._mem[notesKey] = data[notesKey];
               if (mode === 'timeout') await wait(60000);
               return r;
             },
-            readServer: async () => { await wait(300); return all(); },
+            readServer: async () => {
+              await wait(300);
+              if (stale && stale.left > 0) { stale.left--; console.info('[匯入模擬] 這次讀回給舊內容'); return clone(stale.data); }
+              return all();
+            },
           };
         },
         measure: (shop, data) => window.__insightDataMeasure(shop, data),
-        isQuota: isQuotaError, capRatio: 0.85, timeoutMs: 3000, readbackMs: 2000,
+        isQuota: isQuotaError, capRatio: 0.85, timeoutMs: 3000, readbackMs: 10000,
       });
       api.updateNotesTx = (shop, plan, expect) => { if (window.App && App.isReadOnly && App.isReadOnly()) return Promise.resolve(); window.__insNoteImportMockCodes = Object.keys(expect || {}); return run(shop, plan, expect); };
       window.__insNoteImportMockOn = true;
