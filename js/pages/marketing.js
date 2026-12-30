@@ -591,7 +591,7 @@ Object.assign(App, {
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <button id="insight-upload-open" class="btn-add" style="padding:6px 14px;font-size:12px">📤 上傳檔案</button>
               ${sales ? `<button id="insight-export" class="btn-add" style="padding:6px 12px;font-size:12px">⬇ 匯出 Excel</button>` : ''}
-              ${_ins4wBtnHtml(weeks)}
+              ${_insImpBtnHtml(currentShop)}${_ins4wBtnHtml(weeks)}
             </div>
           </div>
         </div>
@@ -2677,6 +2677,236 @@ function _insNoteApplyOp(entry, op) {
   if (already) res.already = true;
   return res;
 }
+
+/* ═══ INS-IMPORT-PURE-BEGIN ═══ */
+// 批次匯入調整（2026-12-30）。純函式，不碰畫面、不連雲端；底層新增共用上面的 _insNoteApplyOp（跟手動新增同一支）。
+//   node 測試 scripts/insight-note-import.test.cjs。
+// 🔴 開放的通路只有這一份清單：工具列按鈕、開窗、確認、firebase.js updateNotesTx 都看它。
+const INS_NOTE_IMPORT_SHOPS = ['玩樂'];
+const INS_IMP_COLS = ['編號', '調整內容'];
+const insImpOwn = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+const insImpText = (v) => String(v === undefined || v === null ? '' : v).replace(/\s*[\r\n]+\s*/g, ' ').trim();
+// 儲存格 → 文字：照 Excel 畫面上的樣子（前面的 0 不掉）；太長的數字 Excel 會顯示成 1.23E+11，改用原本的數字。錯誤值當空白。
+function insImpCell(c) {
+  if (!c || c.t === 'e' || c.t === 'z') return '';
+  const w = c.w === undefined ? '' : String(c.w);
+  if (c.t === 'n' && (!w || /\dE[+-]?\d/i.test(w))) return String(c.v);
+  return w || String(c.v === undefined || c.v === null ? '' : c.v);
+}
+// 工作表 → rows（只看有內容的格子，不照 !ref 跑，免得整欄設過格式的檔案卡住）
+function insImpRows(ws, decode) {
+  const rows = [];
+  Object.keys(ws || {}).forEach(k => {
+    if (k[0] === '!') return;
+    const p = decode(k);
+    (rows[p.r] = rows[p.r] || [])[p.c] = insImpCell(ws[k]);
+  });
+  return rows;
+}
+// 前 10 列找標題列。回 { ok, items:[{row,code,text}] } 或 { ok:false, problem }
+function insImpParse(rows) {
+  const head = (r) => Array.from(r || [], v => insImpText(v).replace(/\s/g, ''));
+  const top = Array.from((rows || []).slice(0, 10), head);
+  const count = (r) => INS_IMP_COLS.filter(n => r.indexOf(n) >= 0).length;
+  let at = -1;
+  top.forEach((r, i) => { if (count(r) && (at < 0 || count(r) > count(top[at]))) at = i; });
+  const h = at < 0 ? [] : top[at], miss = INS_IMP_COLS.filter(n => h.indexOf(n) < 0);
+  if (miss.length) return { ok: false, problem: `第一個分頁缺少${miss.map(n => '「' + n + '」').join('、')}欄。請確認標題列有「編號」和「調整內容」。` };
+  const twice = INS_IMP_COLS.filter(n => h.indexOf(n) !== h.lastIndexOf(n));
+  if (twice.length) return { ok: false, problem: `標題列有兩個以上的${twice.map(n => '「' + n + '」').join('、')}欄，不知道要讀哪一欄。請只留一個。` };
+  const [ci, ti] = INS_IMP_COLS.map(n => h.indexOf(n)), items = [];
+  for (let i = at + 1; i < rows.length; i++) {
+    const code = insImpText((rows[i] || [])[ci]), text = insImpText((rows[i] || [])[ti]);
+    if (code || text) items.push({ row: i + 1, code, text });
+  }
+  return items.length ? { ok: true, items } : { ok: false, problem: '檔案裡沒有資料（只有標題列）。' };
+}
+// 日期寫法不同（2026/1/5、2026-01-05）也算同一天
+const insImpDay = (v) => { const m = /^\s*(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(String(v || '')); return m ? +m[1] * 10000 + +m[2] * 100 + +m[3] : 0; };
+function insImpHasDay(entry, date) {
+  const d = insImpDay(date);
+  return !!entry && Array.isArray(entry.adjustments) && entry.adjustments.some(a => a && insImpDay(a.date) === d);
+}
+// 固定的識別碼：通路＋日期＋編號＋內容一樣，算出來就一樣（重按、重匯同一份都不會重複新增）
+function insImpOpId(shop, date, code, text) {
+  const s = JSON.stringify([shop, date, code, text]);
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  const hex = (n) => (n >>> 0).toString(16).padStart(8, '0');
+  return 'imp-' + String(insImpDay(date)) + '-' + hex(b) + hex(a);
+}
+// 分類（每一列只會落在一類）：重複 → 對不到母表 → 空白 → 今天已有 → 會匯入
+function insImpPlan(items, { shop, date, byCode, notes }) {
+  const n = new Map(), out = { imp: [], had: [], unknown: [], dup: [], blank: [] };
+  items.forEach(it => { if (it.code) n.set(it.code, (n.get(it.code) || 0) + 1); });
+  items.forEach(it => {
+    if (n.get(it.code) > 1) out.dup.push(it);
+    else if (!it.code || !insImpOwn(byCode, it.code)) out.unknown.push(it);
+    else if (!it.text) out.blank.push(it);
+    else if (insImpHasDay(insImpOwn(notes, it.code) ? notes[it.code] : null, date)) out.had.push(it);
+    else out.imp.push(Object.assign({}, it, { opId: insImpOpId(shop, date, it.code, it.text) }));
+  });
+  return out;
+}
+// 交易裡用雲端最新內容再判斷一次（交易重跑時會用新的內容重算）。已經有同一個識別碼＝這批先前就寫進去了。
+function insImpTxPlan(items, { date, by }) {
+  return (notes) => {
+    const out = { entries: {}, added: [], already: [], skipped: [] };
+    items.forEach(it => {
+      const cur = insImpOwn(notes, it.code) ? notes[it.code] : undefined;
+      const r = _insNoteApplyOp(cur, Object.assign({ type: 'add', date, text: it.text, opId: it.opId }, by ? { by } : {}));
+      if (r.already) out.already.push(it.code);
+      else if (!r.changed || insImpHasDay(cur, date)) out.skipped.push(it.code);
+      else { out.entries[it.code] = r.entry; out.added.push(it.code); }
+    });
+    return out;
+  };
+}
+// 檔名看起來是別的通路 → 回提醒文字；看不出來 → ''
+function insImpNameWarn(fileName, shop) {
+  const s = String(fileName || '').toUpperCase();
+  const hit = ['好麻吉', '玩樂', '森之旅', '維克', '甲配', '乙配', 'MO+', 'MOMO', 'PChome', '酷澎', '博客來', 'FriDay', '露營館'].filter(x => x !== shop && s.indexOf(x.toUpperCase()) >= 0);
+  return hit.length ? `檔名裡有「${hit.join('、')}」，但現在要匯入的是「${shop}」。` : '';
+}
+// 雲端回傳 → 畫面訊息。again＝可以再按一次（識別碼固定，不會重複新增）
+function insImpResult(r) {
+  const pct = (b) => (b / r.limit * 100).toFixed(1) + '%';
+  if (!r) return { ok: false, again: false, title: '沒有寫入', msg: '這個帳號是唯讀，或這裡是本機測試（已停用寫入）。雲端資料沒有變。' };
+  if (r.ok) {
+    const n = r.added.length + r.already.length;
+    if (!n) return { ok: false, again: false, title: '沒有匯入任何一筆', msg: '這些商品今天都已經有調整了，雲端資料沒有變。' };
+    if (r.missing.length) return { ok: false, again: true, title: '寫入後核對不符', msg: `有 ${r.missing.length} 筆在雲端找不到：${r.missing.slice(0, 20).join('、')}。可以再按一次，不會重複新增；還是一樣請通知 Keani。` };
+    if (!r.verified) return { ok: false, again: true, title: '還沒確認完成', msg: '雲端已收到，但讀回核對時連不上。請再按一次來確認，不會重複新增。' };
+    return { ok: true, again: false, title: `已匯入 ${n} 筆`, msg: r.already.length ? `其中 ${r.already.length} 筆先前已經寫入，沒有重複新增。` : '' };
+  }
+  if (r.error === 'cap') return { ok: false, again: false, title: '超過容量上限，整批沒有寫入', msg: `洞察表資料目前用了 ${pct(r.before)}，匯入後會到 ${pct(r.after)}，超過 85%。請通知 Keani。` };
+  if (r.quota) return { ok: false, again: true, title: '沒有寫入', msg: '雲端今天的使用量已滿，整批沒有寫入。通常台灣時間下午 3～4 點恢復，恢復後再按一次就好。' };
+  if (r.unknown) return { ok: false, again: true, title: '不確定有沒有寫入', msg: '沒有收到雲端回應，也讀不到雲端資料。網路恢復後請再按一次，不會重複新增。' };
+  if (r.checked) return { ok: false, again: true, title: '沒有寫入', msg: '連線中斷或逾時，已從雲端核對，目前沒有這批資料。請再按一次，不會重複新增。' };
+  if (r.error === 'shop-closed') return { ok: false, again: false, title: '沒有寫入', msg: '這個通路還沒有開放匯入。' };
+  return { ok: false, again: false, title: '沒有寫入', msg: `雲端資料沒有變，請通知 Keani。（${r.error}）` };
+}
+/* ═══ INS-IMPORT-PURE-END ═══ */
+
+// ── 批次匯入調整：視窗 ──
+//   _insImp 放在模組層：寫入中關掉視窗再打開，仍然是同一批、按鈕仍然鎖著。
+const INSIGHT_SHOP_OF = (app) => app.filter.insightShop || '玩樂';   // 跟洞察表頁的預設通路一樣
+let _insImp = null;   // { shop, date, by, file, warn, sure, items, plan, problem, busy, tried, res, r }
+const _insImpToday = () => new Date(Date.now() + 288e5).toISOString().slice(0, 10).replace(/-/g, '/');
+function _insImpBtnHtml(shop) {
+  return INS_NOTE_IMPORT_SHOPS.indexOf(shop) < 0 ? '' : '<button type="button" class="btn-add ins-imp-open" onclick="App.openInsNoteImport()">📥 匯入調整</button>';
+}
+// 開窗、選檔、確認都要過的檢查；回 ''＝可以
+function _insImpBlock(shop) {
+  if (window.App.isReadOnly && window.App.isReadOnly()) return '唯讀帳號不能匯入調整。';
+  if (INS_NOTE_IMPORT_SHOPS.indexOf(shop) < 0) return '這個通路還沒有開放匯入。';
+  const st = window.__insightShopState, api = window.__cloudInsightByShop;
+  if (!st || !api || typeof api.updateNotesTx !== 'function') return '沒有連上雲端，現在不能匯入。請重新整理後再試。';
+  if (st[shop] === 'failed') return `${shop} 洞察表資料讀取失敗，現在不能匯入。請重新整理後再試。`;
+  if (st[shop] !== 'ready') return `${shop} 洞察表資料還在載入，請等畫面出現資料後再匯入。`;
+  return '';
+}
+function _insImpReplan() {
+  const s = _insImp, master = Store.get(`ec.insight_${s.shop}_master`, null) || {};
+  s.names = master.byCode || {};
+  s.plan = insImpPlan(s.items, { shop: s.shop, date: s.date, byCode: s.names, notes: Store.get(`ec.insight_${s.shop}_notes`, {}) || {} });
+}
+function _insImpListHtml(title, list, kind) {
+  if (!list.length) return '';
+  const s = _insImp;
+  const name = (c) => { const m = insImpOwn(s.names, c) ? s.names[c] : null; return (m && (m.name || m.mocbicName)) || ''; };
+  const rows = list.map(it => `<tr><td>${it.row}</td><td class="ins-imp-code">${escapeHtml(it.code || '（沒有編號）')}</td><td>${escapeHtml(name(it.code))}</td><td>${escapeHtml(it.text || '（空白）')}</td></tr>`).join('');
+  return `<details class="ins-imp-list ins-imp-${kind}"${kind === 'dup' || kind === 'unknown' ? ' open' : ''}><summary>${title}：${list.length} 筆</summary>
+    <div class="ins-imp-scroll"><table><thead><tr><th>列</th><th>編號</th><th>商品名稱</th><th>調整內容</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+function _insImpRender() {
+  const box = document.getElementById('ins-imp'), s = _insImp;
+  if (!box || !s) return;
+  const pick = (label) => `<label class="btn-ghost ins-imp-pick">${label}<input type="file" accept=".xlsx,.xls" onchange="App.insNoteImportFile(this)"></label>`;
+  const close = '<button type="button" class="btn-ghost" onclick="App.closeModal()">關閉</button>';
+  const head = `<div class="ins-imp-facts"><span>通路 <b>${escapeHtml(s.shop)}</b></span><span>日期 <b>${escapeHtml(s.date)}</b></span>${s.file ? `<span>檔案 <b>${escapeHtml(s.file)}</b></span>` : ''}</div>`;
+  if (s.res && !s.res.again) {
+    const sk = s.r && s.r.ok ? s.r.skipped : [];
+    box.innerHTML = head + `<div class="ins-imp-msg ${s.res.ok ? 'is-ok' : 'is-bad'}" role="status"><b>${escapeHtml(s.res.title)}</b>${s.res.msg ? '<br>' + escapeHtml(s.res.msg) : ''}</div>`
+      + _insImpListHtml('預覽後才有人打過今天的調整，已跳過', s.plan.imp.filter(it => sk.indexOf(it.code) >= 0), 'unknown')
+      + `<div class="ins-imp-ftr">${pick('匯入另一個檔案')}${close}</div>`;
+    return;
+  }
+  if (!s.plan) {
+    box.innerHTML = head + `<p class="ins-imp-help">選一個 Excel 檔，讀第一個分頁的「編號」「調整內容」兩欄。選完會先預覽，還不會寫入。<br>編號開頭有 0 的，請在 Excel 把那一欄設成「文字」格式。</p>`
+      + (s.problem ? `<div class="ins-imp-msg is-bad" role="alert">${escapeHtml(s.problem)}</div>` : '')
+      + `<div class="ins-imp-ftr"><button type="button" class="btn-ghost" onclick="App.insNoteImportTemplate()">⬇ 下載範本</button>${pick('選擇檔案')}</div>`;
+    return;
+  }
+  const p = s.plan, n = p.imp.length, off = s.busy || !n || (s.warn && !s.sure);
+  box.innerHTML = head
+    + (s.notice ? `<div class="ins-imp-msg is-warn" role="status">${escapeHtml(s.notice)}</div>` : '')
+    + (s.warn ? `<label class="ins-imp-msg is-warn"><input type="checkbox" ${s.sure ? 'checked ' : ''}${s.busy ? 'disabled ' : ''}onchange="App.insNoteImportSure(this.checked)"> ${escapeHtml(s.warn)}我確定要匯到「${escapeHtml(s.shop)}」。</label>` : '')
+    + _insImpListHtml('會匯入', p.imp, 'imp')
+    + _insImpListHtml('同一個編號出現兩次以上，全部不匯入，請修改檔案', p.dup, 'dup')
+    + _insImpListHtml(`編號對不到${s.shop}母表，不匯入`, p.unknown, 'unknown')
+    + _insImpListHtml('今天已經有調整，跳過', p.had, 'had')
+    + _insImpListHtml('調整內容空白，跳過', p.blank, 'blank')
+    + (n ? '' : '<div class="ins-imp-msg is-warn">沒有可以匯入的資料。</div>')
+    + (s.res ? `<div class="ins-imp-msg is-bad" role="alert"><b>${escapeHtml(s.res.title)}</b><br>${escapeHtml(s.res.msg)}</div>` : '')
+    + `<div class="ins-imp-ftr">${s.busy ? '' : pick('換一個檔案')}<button type="button" class="btn-add" ${off ? 'disabled ' : ''}onclick="App.confirmInsNoteImport()">${s.busy ? '匯入中，請稍候…' : `確認匯入 ${n} 筆`}</button></div>`;
+}
+Object.assign(App, {
+  openInsNoteImport() {
+    const shop = INSIGHT_SHOP_OF(this);
+    if (!(_insImp && _insImp.busy)) {
+      const bad = _insImpBlock(shop);
+      if (bad) { showToast(bad, 'error'); return; }
+      _insImp = { shop, date: _insImpToday() };
+    }
+    this.openModal({ title: '匯入調整', width: '760px', hideFooter: true, bodyHtml: '<div id="ins-imp"></div>', onMount: _insImpRender });
+  },
+  insNoteImportTemplate() {
+    const ws = XLSX.utils.aoa_to_sheet([INS_IMP_COLS]), wb = XLSX.utils.book_new();
+    ws['!cols'] = [{ wch: 18 }, { wch: 60 }];
+    XLSX.utils.book_append_sheet(wb, ws, '匯入調整');
+    XLSX.writeFile(wb, '洞察表_匯入調整_範本.xlsx');
+  },
+  async insNoteImportFile(input) {
+    const f = input.files && input.files[0], old = _insImp;
+    if (!f || !old || old.busy) return;
+    const s = _insImp = { shop: old.shop, date: _insImpToday(), file: f.name, warn: insImpNameWarn(f.name, old.shop) };
+    let parsed;
+    try {
+      const wb = XLSX.read(new Uint8Array(await f.arrayBuffer()), { type: 'array' });
+      parsed = insImpParse(insImpRows(wb.Sheets[wb.SheetNames[0]], XLSX.utils.decode_cell));
+    } catch (e) { console.error('[洞察表] 匯入調整：檔案讀不懂', e); parsed = { ok: false, problem: '這個檔案打不開，請確認是 Excel 檔（.xlsx 或 .xls）。' }; }
+    if (_insImp !== s) return;   // 讀檔期間又選了別的檔、或重開視窗
+    if (parsed.ok) { s.items = parsed.items; _insImpReplan(); } else s.problem = parsed.problem;
+    _insImpRender();
+  },
+  insNoteImportSure(v) { if (_insImp && !_insImp.busy) { _insImp.sure = !!v; _insImpRender(); } },
+  async confirmInsNoteImport() {
+    const s = _insImp;
+    if (!s || s.busy || !s.plan || !s.plan.imp.length || (s.warn && !s.sure)) return;
+    const bad = _insImpBlock(s.shop);
+    if (bad) { showToast(bad, 'error'); return; }
+    // 預覽放到隔天才按：日期會變，重新預覽再請他確認。已經送出過的那批沿用原本的日期，識別碼才會一樣。
+    if (!s.tried && s.date !== _insImpToday()) {
+      s.date = _insImpToday(); s.notice = '日期已經換到新的一天，已重新整理預覽，請再確認一次。'; _insImpReplan(); _insImpRender(); return;
+    }
+    s.busy = true; s.tried = true; s.res = null; s.notice = '';
+    _insImpRender();
+    const by = String((window.App.currentUser && window.App.currentUser.username) || '');
+    const expect = {};
+    s.plan.imp.forEach(it => { expect[it.code] = it.opId; });
+    try { s.r = await window.__cloudInsightByShop.updateNotesTx(s.shop, insImpTxPlan(s.plan.imp, { date: s.date, by }), expect); }
+    catch (e) { console.error('[洞察表] 匯入調整失敗', e); s.r = { ok: false, error: 'unexpected', unknown: true }; }
+    s.busy = false;
+    s.res = insImpResult(s.r);
+    const box = document.getElementById('ins-imp'), bd = document.getElementById('modal-backdrop');
+    if (box && bd && bd.classList.contains('show')) _insImpRender();
+    else showToast(`匯入調整：${s.res.title}${s.res.msg ? '。' + s.res.msg : ''}`, s.res.ok ? '' : 'error', 8000);   // 視窗已經關掉
+  },
+});
+Object.assign(window, { INS_NOTE_IMPORT_SHOPS });
 
 // ── #269 第 3 塊：彈窗寫入用的小工具（純函式為主）──────────────────────────────
 // 一次交易套多個 op（例：長期備註有未存變動時，[text, add] 合成一筆一起寫，不會半套）。
