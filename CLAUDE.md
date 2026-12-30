@@ -331,10 +331,11 @@ ESM 有個致命陷阱必須牢記：
   - **匯入調整**（2026-12-30；工具列「📥 匯入調整」）：🔴 開放的通路只有 marketing.js `INS_NOTE_IMPORT_SHOPS` 一份清單（目前只有玩樂），按鈕、開窗、確認、`updateNotesTx` 都看它；開放其他通路只改這裡。
     - Excel 第一個分頁讀「編號」「調整內容」兩欄（編號照畫面文字讀，前面的 0 不掉）；先預覽，按確認才寫。今天已有調整、對不到母表、檔案內重複、空白的不匯入。沒有取代模式。
     - 寫入只有 `updateNotesTx(shop, plan, expect)`（firebase.js `INS-NOTES-TX-PURE`）：一批＝一個交易，讀雲端最新內容 → marketing.js `insImpTxPlan` 再判斷一次 → 只用 FieldPath 寫回這批商品（新增共用 `_insNoteApplyOp`）→ 從伺服器讀回，每個 `opId` 都在才算成功。
-      🔴 不可以改成連續呼叫 `updateNoteTx`。整份文件匯入後超過 85% 就整批不寫（`error:'cap'`）；逾時先讀回查證，`checked:true`＝雲端沒有、`unknown:true`＝連查證都讀不到。被防護擋下回 `undefined` → 一律 `r && r.ok`。
+      🔴 不可以改成連續呼叫 `updateNoteTx`。整份文件匯入後超過 85% 就整批不寫（`error:'cap'`）；讀回有缺會隔一下再讀，總共最多約 10 秒；逾時也走同一支查證，`checked:true`＝雲端沒有、`unknown:true`＝連查證都讀不到。被防護擋下回 `undefined` → 一律 `r && r.ok`。
+      🔴 讀回用「只讀的交易、讀完就中止」（`readServer`），不可以改回 `getDocFromServer`：文件有訂閱時 SDK 直接回訂閱手上的內容，交易剛寫完會讀到舊版。`updateDoc`／`writeBatch` 不會誤報（SDK 會先套用自己的寫入），但讀到的也不是獨立向伺服器查證。
     - `opId` 由通路＋日期（台灣時間）＋編號＋內容算出（`insImpOpId`），重按、關窗重匯同一份都不會重複新增。
     - 🔴 調整紀錄存在哪裡只由 firebase.js `insightNotesLoc(shop)` 決定（`updateNoteTx`、`updateNotesTx` 共用），之後拆檔（#623）改這裡；讀取端（`Store.get('ec.insight_*_notes')`）要另外接。
-    - 本機測試 `__insNoteImportMock(true|'other'|'timeout'|'lost'|false)`：只在 localhost，只改記憶體。node 測試 `scripts/insight-note-import.test.cjs`。
+    - 本機測試 `__insNoteImportMock(true|'other'|'timeout'|'lost'|'stale'|false)`：只在 localhost，只改記憶體。node 測試 `scripts/insight-note-import.test.cjs`。
   - **四個欄位的形狀**（2026-11-19 盤點；上傳三種都是 `Store.set` 整個欄位覆蓋、當下直接寫雲端，沒有 dirty／待同步）：
     - `_master`＝`{ byCode:{ 品號:{ id, name, mocbicName } }, sheet, rawRows, headers, uploadedAt, uploadedBy }`。母表上傳是合併式：同品號覆蓋、新品號加入、**舊品號不會被拿掉**（一份檔一次寫四個通路）。
     - `_weeks`＝陣列（新→舊，最多 4 格，可能有 null 槽）：`{ products:[{ code, name, stock, demand, revenue, profit, qty }], period, periodKey, rawRows, uploadedAt, uploadedBy }`。上傳「上週」而且期間不同時往後推一格、截成 4 格；第 4 格是隱藏的（算「上上上週」分類）。每週另有選填的 `perfPack`（那一週的曝光、點擊率、轉換率，見下方「每週曝光」）。
