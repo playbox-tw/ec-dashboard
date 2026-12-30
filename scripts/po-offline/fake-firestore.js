@@ -66,6 +66,10 @@ function join(base, segs) {
   return all.join('/').split('/').filter(Boolean).join('/');
 }
 
+// firebase-auth（#381 塊 1）：固定回「沒登入」
+export const indexedDBLocalPersistence = { type: 'LOCAL' };
+export const browserLocalPersistence = { type: 'LOCAL' };
+export function initializeAuth(app) { return { app, currentUser: null, authStateReady: async () => {} }; }
 export function initializeApp(cfg) { return { options: cfg, __fake: true }; }
 export function getFirestore() { return { __fakeDb: true }; }
 export function doc(base, ...segs) {

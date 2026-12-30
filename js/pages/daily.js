@@ -3496,15 +3496,15 @@ async function _tiUpload(taskId, compressed, createdBy) {
  *   注意前端拿不到 Firestore 的總用量，那只有 Firebase Console 看得到，
  *   這裡算的僅是 task_images 這一個 collection。
  */
-const TI_REST_BASE = 'https://firestore.googleapis.com/v1/projects/yc-dashboard-9aa6c/databases/(default)/documents/task_images';
+const TI_REST_BASE = () => 'https://firestore.googleapis.com/v1/projects/' + window.__ecAuth.project().projectId + '/databases/(default)/documents/task_images';
 
 // 列出 task_images 全部文件（自動翻頁）
 async function _tiListAll() {
   const out = [];
   let token = '';
   for (let page = 0; page < 50; page++) {
-    const url = TI_REST_BASE + '?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : '');
-    const resp = await fetch(url);
+    const url = TI_REST_BASE() + '?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+    const resp = await window.__ecAuth.restFetch(url);
     if (!resp.ok) throw new Error('REST 讀取失敗：' + resp.status);
     const j = await resp.json();
     (j.documents || []).forEach(d => {

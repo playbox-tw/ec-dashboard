@@ -1583,12 +1583,12 @@ window.__issuesImportLegacy = function () {
  * 孤兒＝issue_images 裡、沒有任何問題或後續處理紀錄（兩者都含軟刪除的，軟刪除保留照片）的 images 指向的圖。
  * 稽核只報告；清理要先跑稽核、且帶確認字串 __issueImageCleanup('確定刪除') 才會刪。
  * Firestore 免費額度 1 GiB 由所有 collection 共用，總用量只有 Firebase Console 看得到；這裡只算 issue_images。 */
-const ISS_IMG_REST_BASE = 'https://firestore.googleapis.com/v1/projects/yc-dashboard-9aa6c/databases/(default)/documents/issue_images';
+const ISS_IMG_REST_BASE = () => 'https://firestore.googleapis.com/v1/projects/' + window.__ecAuth.project().projectId + '/databases/(default)/documents/issue_images';
 async function _issImgListAll() {
   const out = [];
   let token = '';
   for (let page = 0; page < 50; page++) {
-    const resp = await fetch(ISS_IMG_REST_BASE + '?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    const resp = await window.__ecAuth.restFetch(ISS_IMG_REST_BASE() + '?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
     if (!resp.ok) throw new Error('REST 讀取失敗：' + resp.status);
     const j = await resp.json();
     (j.documents || []).forEach(d => {
