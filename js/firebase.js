@@ -1,8 +1,13 @@
 /* ===================== Firebase Firestore 雲端同步層 ===================== */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js';
 import { getFirestore, doc, collection, getDoc, getDocFromServer, setDoc, deleteDoc, updateDoc, deleteField, onSnapshot, FieldPath, serverTimestamp, runTransaction, query, where, documentId, getDocsFromServer, writeBatch } from 'https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js';
+import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence } from 'https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js';
 
-const firebaseConfig = {
+// ══════ 連哪個專案（#381 塊 1）══════
+//   只有 localhost／127.0.0.1 而且 port 是 8002 才連測試專案 ec-login-test；其他一律正式專案。
+//   🔴 不要加網址參數或任何開關：正式網域不可以有機會切到測試專案。
+// EC-PROJECT-PURE-BEGIN
+const EC_PROD_CONFIG = {
   apiKey: "AIzaSyCyPRKrBGGoRddkGEhjQ3TQzkNBFyVaxK0",
   authDomain: "yc-dashboard-9aa6c.firebaseapp.com",
   projectId: "yc-dashboard-9aa6c",
@@ -10,9 +15,65 @@ const firebaseConfig = {
   messagingSenderId: "788748560432",
   appId: "1:788748560432:web:aaa65e2d253a77eb7425f5"
 };
+const EC_TEST_CONFIG = {
+  apiKey: "AIzaSyDBJL1AUEuevrgD7PqZfXHDlKhPAdMKoKQ",
+  authDomain: "ec-login-test.firebaseapp.com",
+  projectId: "ec-login-test",
+  storageBucket: "ec-login-test.firebasestorage.app",
+  messagingSenderId: "428002283573",
+  appId: "1:428002283573:web:f188abb25c47192135217c"
+};
+function ecPickProject(hostname, port) {
+  const isTest = (hostname === 'localhost' || hostname === '127.0.0.1') && String(port) === '8002';
+  return { isTest, config: isTest ? EC_TEST_CONFIG : EC_PROD_CONFIG };
+}
+// EC-PROJECT-PURE-END
+const __ecProject = ecPickProject(location.hostname, location.port);
+const firebaseConfig = __ecProject.config;
+if (__ecProject.isTest) {
+  const el = document.createElement('div');
+  el.className = 'ec-testproj-banner';
+  el.textContent = '測試專案 ' + firebaseConfig.projectId + '（不是正式資料）';
+  document.body.appendChild(el);
+}
+
+// ══════ 登入底層（#381 塊 1）：window.__ecAuth ══════
+//   現在的登入方式還沒換，正式站沒有人有 Firebase 登入；這裡只提供等登入狀態、目前使用者、restFetch、目前連哪個專案。
+//   🔴 名字不可以用 __cloud 開頭：唯讀防護與本機防寫會把它的方法換成空的。
+//   🔴 直接連 Firestore REST 一律走 restFetch：有登入就帶登入憑證；沒登入就原封不動送出；有登入但拿不到憑證就丟錯、不送。
+// EC-AUTH-PURE-BEGIN
+function ecMakeAuth(project, getAuthObj, doFetch) {
+  const REST_ROOT = 'https://firestore.googleapis.com/v1/projects/' + project.config.projectId + '/databases/(default)/documents';
+  const brief = (u) => (u ? { uid: u.uid, email: u.email || null } : null);
+  const cur = () => { const a = getAuthObj(); return (a && a.currentUser) || null; };
+  // 等 Firebase 確認「這台有沒有登入過」，回目前使用者或 null
+  const ready = async () => { const a = getAuthObj(); if (a) await a.authStateReady(); return brief(cur()); };
+  return {
+    ready,
+    currentUser: () => brief(cur()),
+    project: () => ({ projectId: project.config.projectId, isTest: project.isTest }),
+    restFetch: async (url, init) => {
+      // 登入憑證只能送到目前這個專案的 Firestore
+      if (url.indexOf(REST_ROOT) !== 0) throw new Error('restFetch 只能連目前專案的 Firestore');
+      await ready();
+      const user = cur();
+      if (!user) return init === undefined ? doFetch(url) : doFetch(url, init);
+      let token = '';
+      try { token = await user.getIdToken(); } catch (e) { throw new Error('拿不到登入憑證，這次沒有送出：' + ((e && e.code) || (e && e.message) || e)); }
+      if (!token) throw new Error('拿不到登入憑證，這次沒有送出');
+      return doFetch(url, { ...init, headers: { ...((init && init.headers) || {}), Authorization: 'Bearer ' + token } });
+    },
+  };
+}
+// EC-AUTH-PURE-END
+let __ecAuthObj = null;   // Firebase Auth 物件；啟動失敗時維持 null＝當作沒登入
+window.__ecAuth = ecMakeAuth(__ecProject, () => __ecAuthObj, (...a) => fetch(...a));
 
 try {
   const app = initializeApp(firebaseConfig);
+  // 不用 getAuth：它會附帶彈窗登入元件，手機上可能多連 Google 網址
+  try { __ecAuthObj = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] }); }
+  catch (e) { console.error('[ecAuth] 登入元件啟動失敗（現在的登入不受影響）', e); }
   const db = getFirestore(app);
   const docRef = doc(db, 'app', 'main');
   // ══════ 開站加速第二包（2026-11-26）：開站就送出的 23 份訂閱改成延後 ══════
@@ -34,7 +95,7 @@ try {
     const url = FIRESTORE_REST_BASE + '?' + params;
     console.warn('[restDeleteFields] URL:', url);
     try {
-      const resp = await fetch(url, {
+      const resp = await window.__ecAuth.restFetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: '{"fields":{}}'
@@ -101,7 +162,7 @@ try {
   const restDeleteProfitFields = async (keys) => {
     const params = keys.map(k => 'updateMask.fieldPaths=' + encodeURIComponent('`' + k + '`')).join('&');
     const url = PROFIT_REST_BASE + '?' + params;
-    const resp = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
+    const resp = await window.__ecAuth.restFetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
     if (!resp.ok) throw new Error('REST delete failed: ' + resp.status);
     return resp.json();
   };
@@ -1284,7 +1345,7 @@ try {
     const profitsTsIndex = async () => {
       const url = 'https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId
         + '/databases/(default)/documents:runQuery?key=' + firebaseConfig.apiKey;
-      const resp = await fetch(url, {
+      const resp = await window.__ecAuth.restFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'profits' }], select: { fields: [{ fieldPath: 'ts' }] } } })
@@ -1468,7 +1529,7 @@ try {
   const restDeleteInsightFields = async (keys) => {
     const params = keys.map(k => 'updateMask.fieldPaths=' + encodeURIComponent('`' + k + '`')).join('&');
     const url = INSIGHT_REST_BASE + '?' + params;
-    const resp = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
+    const resp = await window.__ecAuth.restFetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
     if (!resp.ok) throw new Error('REST delete failed: ' + resp.status);
     return resp.json();
   };
@@ -1957,7 +2018,7 @@ try {
   const pchomeRestDelete = (docPath) => async (keys) => {
     const params = keys.map(k => 'updateMask.fieldPaths=' + encodeURIComponent('`' + k + '`')).join('&');
     const url = 'https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId + '/databases/(default)/documents/' + docPath + '?' + params;
-    const resp = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
+    const resp = await window.__ecAuth.restFetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"fields":{}}' });
     if (!resp.ok) throw new Error('REST delete failed: ' + resp.status);
     return resp.json();
   };

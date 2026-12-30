@@ -1,6 +1,6 @@
 # Offline test server for the purchase-order migration (P0).
 # Serves the repo, but:
-#   - js/firebase.js: the two gstatic imports are rewritten to the local fake SDK (fake-firestore.js)
+#   - js/firebase.js: the gstatic imports (app, firestore, optional auth) are rewritten to the local fake SDK (fake-firestore.js)
 #   - index.html: guard.js is injected first in <head> (blocks any Firestore/Google API traffic)
 # The repo files on disk are never modified. Production Firestore is never contacted.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/po-offline/serve.ps1 [-Port 8766]
@@ -24,9 +24,11 @@ function Get-Body([string]$rel, [string]$full) {
   $norm = $rel.Replace('\', '/')
   if ($norm -eq 'js/firebase.js') {
     $t = [IO.File]::ReadAllText($full, $utf8)
-    $n1 = ([regex]::Matches($t, "https://www\.gstatic\.com/firebasejs/[0-9.]+/firebase-(app|firestore)\.js")).Count
-    if ($n1 -ne 2) { throw "firebase.js: expected 2 gstatic imports, found $n1 - refusing to serve (would hit production)" }
-    $t = [regex]::Replace($t, "https://www\.gstatic\.com/firebasejs/[0-9.]+/firebase-(app|firestore)\.js", '/scripts/po-offline/fake-firestore.js')
+    # firebase-auth (#381) is optional: older branches only import app + firestore
+    $sdk = { param($name) ([regex]::Matches($t, "https://www\.gstatic\.com/firebasejs/[0-9.]+/firebase-$name\.js")).Count }
+    $nApp = & $sdk 'app'; $nFs = & $sdk 'firestore'; $nAuth = & $sdk 'auth'
+    if ($nApp -ne 1 -or $nFs -ne 1 -or $nAuth -gt 1) { throw "firebase.js: unexpected gstatic imports (app $nApp, firestore $nFs, auth $nAuth) - refusing to serve (would hit production)" }
+    $t = [regex]::Replace($t, "https://www\.gstatic\.com/firebasejs/[0-9.]+/firebase-(app|firestore|auth)\.js", '/scripts/po-offline/fake-firestore.js')
     if ($t -match 'gstatic\.com/firebasejs') { throw 'firebase.js still references gstatic after rewrite' }
     return $utf8.GetBytes($t)
   }

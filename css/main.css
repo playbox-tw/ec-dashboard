@@ -3226,3 +3226,10 @@ button.hl-pending-item:hover, button.hl-pending-item:focus-visible { color: var(
 @media (max-width: 768px) {
   #main-content div:has(> div > div > #dp-cal-prev-month) { grid-template-columns: minmax(0, 1fr) !important; }
 }
+
+/* 測試專案橫幅（#381）：只在 localhost:8002 出現，js/firebase.js 建立 */
+.ec-testproj-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+  background: #b45309; color: #fff; font: 700 13px/1.4 sans-serif; padding: 4px 14px;
+  border-radius: 0 0 6px 6px; pointer-events: none; white-space: nowrap;
+}
