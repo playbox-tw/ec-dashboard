@@ -447,6 +447,12 @@ ESM 有個致命陷阱必須牢記：
     - KPI「從對帳單帶入」：這個月 MO+ 未補齊時預覽多一行灰字（`km-au-basis`）說明 KPI 是對帳明細月份（結算）口徑、不受影響；帶入值不變。
     - 「還缺哪份檔」文字共用純函式 `momoMoPlusSettleNeedText`（在 MOPLUS-SETTLE-COVER-PURE 區段）。Console 只讀：`__momoOvSnap('YYYY-MM')`（總表卡片、▲▼、提醒列、分析卡、圖表標籤與數字）。node 測試 `scripts/moplus-settle-health.test.cjs`。
   - 🔴 **不可以為了這個提醒去改** `momoSettledPeriods`、`momoMoPlusSettledStat`、`_e001Est`、`momoAggregatePeriods`、`momoPeriodTotals`。改提醒前後用 `__momoE001RegressSnap()`（數字，`scripts/e001-origin.regress.cjs` 比對）與 `__momoSettleChipSnap()`（晶片＋提醒 innerHTML，可傳 `['甲配','乙配']`）各拍一次，只有「還沒補齊」與 E001 期別可以不同。node 測試 `scripts/moplus-settle-cover.test.cjs`（`MOPLUS_BACKUP_JSON` 指到 v3 備份時用實際來源月清單）。
+- **MO+ 金流費調漲（2027/1/4 起 2%→2.5%）**：純函式在 profit.js `MOPLUS-PAYFEE-PURE-BEGIN/END`，node 測試 `scripts/moplus-payfee.test.cjs`。
+  - **未結算估算（E001）**：2027-01 起的期別，費率＝原費率＋0.5% ×（來源月份裡早於 2027-01 的月數 ÷ 月數）；來源月份空的或讀不懂就加滿 0.5%。2026-12 以前的期別算式與結果逐位元不變。
+    🔴 只在算錢那一處加（`momoAggregatePeriods` 呼叫 `moPayFeeAmount`）；不可以加在 `momoMoPlusEstFeeRate` 或存檔，雲端文件的 `e001FeeRate` 永遠是原費率，不然會重複加。已結算期別、甲配、乙配、KPI 不受影響。
+  - **其他平台費用率**（新增商品、編輯商品、定價與成本）：系統預設 9.41%，台灣時間 1/4 起 9.91%。這台電腦手動調過的值（`ec_momo_moplus_otherfee`）不自動改；1/4 起在旁邊提醒：1/4 以前設的或沒有日期的＝黃底＋「改用系統預設」「保留」兩顆按鈕，1/4 以後設的＝灰字。
+    設定日存本機 `ec_momo_moplus_otherfee_set`＝`{"d":"YYYY-MM-DD","v":值}`，`v` 跟現值不同就當沒有日期（舊分頁改過）。兩把都不上雲，資料搬家是選填。
+  - 本機測試 `__moPayFeeMock({today:'2027-01-05', e001:true, manual:9.5, manualDay:'2027-01-03'})`、`(false)` 關閉：只在 localhost，資料只在記憶體。沒有新增雲端物件。
 - `coupang_products` collection — 酷澎商品主檔（Wing「價格／庫存／銷售狀態」price_inventory 匯出檔，2026-11-18 C2），**不放 app/main、不經 Store**。每通路 4 片：doc id `{maji|luying}_{0..3}`（`COUPANG_SHOP_DOCID`），露營館也是 4 片。
   - **分片**：`BigInt(Product ID) % 4`（profit.js 純函式 `cupProductsShardOf`，同一商品頁的選項一定同一片；Product ID 空白或不是純數字歸第 0 片、log 計數 `badPid`）。
   - **形狀**：`{ schema:1, shop, shard:0..3, shards:4, items:[{ sku:選項ID, pid:Product ID, sid:供應商商品ID, code:供應商商品代碼, price, base, status, stock, firstSeen, lastSeen }], latestExport:'YYYY-MM-DD HH:mm:ss', updatedAt:serverTimestamp }`。

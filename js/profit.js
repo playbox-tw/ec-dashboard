@@ -19599,13 +19599,14 @@ function momoAggregatePeriods(product,periodKeys,shop,opts){
       const _ctx=momoMoPlusE001Ctx(shop), _ed=_ctx.doc;
       const _allUnsettled=periodKeys.every(k=>!_ctx.settled.has(k));
       if(_allUnsettled && _ed && _ed.hasPrice && _ed.bySkuRev && _ed.bySkuRev[product.sku]){
-        let eRev=0, eQty=0; periodKeys.forEach(k=>{ eRev+=(_ed.bySkuRev[product.sku][k]||0); eQty+=((_ed.bySku[product.sku]&&_ed.bySku[product.sku][k])||0); });
+        let eRev=0, eQty=0; const eRevBy={}; periodKeys.forEach(k=>{ eRevBy[k]=(_ed.bySkuRev[product.sku][k]||0); eRev+=eRevBy[k]; eQty+=((_ed.bySku[product.sku]&&_ed.bySku[product.sku][k])||0); });
         if(eRev>0 || eQty>0){
           // 成本＝Σ 各原廠成本 × 各自數量（2026-11-20；改版前是「合併後第一個原廠 × 整期銷量」，跨月、同月混賣不同規格都會套錯）。缺成本規則同已結算列。
           const _oc=momoE001OriginsCost(momoE001OriginsQty(_ed, product.sku, periodKeys, product.origin||'', eQty), momoMoPlusCostMapCached());
           const covered=_oc.covered, cogs=_oc.cogs;
-          const efr=_ctx.estFee, feeRateEst=efr?efr.rate:null;
-          const feeAmt=feeRateEst!=null?eRev*feeRateEst:0;
+          // 2027-01 起的期別加 1/4 金流費調漲（moPayFeeAmount）；2026-12 以前＝eRev × 原費率，不變
+          const efr=_ctx.estFee, _pay=moPayFeeAmount(efr, eRevBy, eRev), feeRateEst=_pay.rate;
+          const feeAmt=_pay.fee;
           // 2026-11-20：扣營業稅，跟已結算 momoMoPlusMarginCalc 同口徑（營收含稅 ×100/105 再扣成本與費用；改版前沒扣，淨利率高約 4.8pp）
           const eTax=eRev*5/105;
           const profit=eRev-eTax-feeAmt-cogs;
@@ -19620,7 +19621,7 @@ function momoAggregatePeriods(product,periodKeys,shop,opts){
             latestSale:(ls?ls.sp:null), latestSaleDate:(ls?ls.d:null),
             listPrice:lp.listPrice, listIsManual:lp.isManual, listManualScope:lp.manualScope, listPriceMaster:lp.masterListPrice, listSpec:lp.listSpec, listByBest:lp.byBestSeller, listSpecs:lp.specs, listDivergence:lp.divergence, listMasterStale:lp.masterStale,
             feeRate:momoFeeLowerBound(fr), _feeStatus:fr.status, _feeCand:(fr.cand||[]), _feeReason:(fr.reason||null), _feeCur:(fr.cur||null),
-            moPlus:true, e001Estimated:true, e001FeeRate:feeRateEst, e001FeeMonths:(efr?efr.months:null), e001FeeMode:(efr?efr.mode:null) };
+            moPlus:true, e001Estimated:true, e001FeeRate:feeRateEst, e001FeeRateBase:_pay.base, e001FeeAdd:_pay.add, e001FeeUnknown:_pay.unknown, e001FeeMonths:(efr?efr.months:null), e001FeeMode:(efr?efr.mode:null) };
         }
       }
     }
@@ -21223,6 +21224,116 @@ function momoMoPlusEstFeeRate(shop){
   const rate=use.reduce((s,m)=>s+seen[m],0)/use.length;
   return { rate, months:use, mode:(use.length>=3?'近3月':'近'+use.length+'月')+'已對帳實際總費率' };
 }
+// ─── harness 抽取標記：MOPLUS-PAYFEE-PURE-BEGIN（momo 公告：MO+ 金流與系統處理費 2027/1/4 起 2%→2.5%；純函式，node 測試 scripts/moplus-payfee.test.cjs）
+//   🔴 E001 文件裡存的 e001FeeRate 永遠是「原費率」（近 3 個來源月已對帳平均）；調漲只在這裡、算錢的當下加一次。
+//      不可以加在 momoMoPlusEstFeeRate 或存檔那邊，不然重讀、重傳會重複加。
+//   來源月份若已經是 2027-01 以後，那幾個月的對帳本身就含調漲，所以只替「調漲前」的來源月份補：0.5% × 調漲前月數 ÷ 月數。
+const MO_PAYFEE_ADD=0.005, MO_PAYFEE_FROM_DAY='2027-01-04', MO_PAYFEE_FROM_MONTH='2027-01';
+// 來源月份 → 要補多少。月份空的或全部讀不懂 ⇒ 當作調漲前，加滿。
+function moPayFeeAdd(months){
+  const ok=(Array.isArray(months)?months:[]).filter(m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(String(m)));
+  if(!ok.length) return MO_PAYFEE_ADD;
+  return MO_PAYFEE_ADD*ok.filter(m=>String(m)<MO_PAYFEE_FROM_MONTH).length/ok.length;
+}
+function moPayFeeApplies(period){ return /^\d{4}-\d{2}/.test(String(period||'')) && String(period).slice(0,7)>=MO_PAYFEE_FROM_MONTH; }
+// estFee＝{rate,months,mode}；回 {rate:這個期別實際用的, base:原費率, add, unknown:來源月份不明}；沒有費率回 null。
+function moPayFeeRateFor(estFee, period){
+  if(!estFee||estFee.rate==null) return null;
+  const add=moPayFeeApplies(period)?moPayFeeAdd(estFee.months):0;
+  const unknown=!(Array.isArray(estFee.months)&&estFee.months.some(m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(String(m))));
+  return { rate:add?estFee.rate+add:estFee.rate, base:estFee.rate, add, unknown };
+}
+// 逐期別算費用再加總。revByPeriod＝{期別:營收}，totalRev＝呼叫端已加總的營收。
+//   全部是調漲前的期別 ⇒ 直接 totalRev × 原費率，跟調漲前的算式逐位元相同。
+function moPayFeeAmount(estFee, revByPeriod, totalRev){
+  if(!estFee||estFee.rate==null) return { fee:0, rate:null, base:null, add:0, unknown:false };
+  const ks=Object.keys(revByPeriod||{}), on=ks.filter(moPayFeeApplies);
+  const r0=moPayFeeRateFor(estFee, on.length?on[on.length-1]:null);
+  if(!on.length) return { fee:totalRev*estFee.rate, rate:estFee.rate, base:estFee.rate, add:0, unknown:r0.unknown };
+  if(on.length===ks.length) return Object.assign({ fee:totalRev*r0.rate }, r0);
+  let fee=0; ks.forEach(k=>{ fee+=(Number(revByPeriod[k])||0)*moPayFeeRateFor(estFee,k).rate; });
+  const rate=totalRev?fee/totalRev:r0.rate;   // 跨調漲前後＝加權平均費率
+  return { fee, rate, base:estFee.rate, add:rate-estFee.rate, unknown:r0.unknown };
+}
+const moPayFeePct=x=>(x*100).toFixed(1)+'%';
+// 費率文字：沒有調漲維持原本寫法「16.6%」；有調漲「17.1%（原 16.6%＋1/4 金流費調漲 0.5）」
+function moPayFeeText(r){
+  if(!r||r.rate==null) return '—';
+  if(!r.add) return moPayFeePct(r.rate);
+  return moPayFeePct(r.rate)+'（原 '+moPayFeePct(r.base)+'＋1/4 金流費調漲 '+(Math.round(r.add*10000)/100)+(r.unknown?'；來源月份不明，以調漲前計':'')+'）';
+}
+// E001 存檔提示的費率：這份檔有 2027-01 以後的期別才多講一句
+function moPayFeeToastText(estFee, periods){
+  const t='估算費率 '+(Math.round(estFee.rate*1000)/10)+'%', on=(periods||[]).filter(moPayFeeApplies);
+  const r=on.length?moPayFeeRateFor(estFee,on[0]):null;
+  return (r&&r.add)?(t+'，2027/1 起的期別用 '+moPayFeePct(r.rate)+'（已含 1/4 金流費調漲）'):t;
+}
+// ── 其他平台費用率（新增商品、編輯商品、定價與成本三個畫面共用）──
+const MOMO_MOPLUS_OTHERFEE_DEFAULT=9.41, MOMO_MOPLUS_OTHERFEE_DEFAULT_NEW=9.91, MOMO_MOPLUS_OTHERFEE_MONTH='2606 好麻吉結算';
+const MO_OTHERFEE_KEY='ec_momo_moplus_otherfee', MO_OTHERFEE_SET_KEY='ec_momo_moplus_otherfee_set';   // _set＝{d:設定日（台灣）, v:當時的值}
+function moPayFeeTaipeiDay(ms){ return new Date(ms+8*3600*1000).toISOString().slice(0,10); }
+// today 'YYYY-MM-DD'（台灣）、raw／rawSet＝這台電腦存的字串或 null。
+//   state：default＝用系統預設；manual＝手動值、還沒到 1/4；manualOld＝1/4 起，手動值是調漲前設的（或不知道哪天設的）→ 提醒；manualNew＝1/4 起才設的。
+function moOtherFeeResolve(today, raw, rawSet){
+  const on=String(today||'')>=MO_PAYFEE_FROM_DAY;
+  const def={ pct:on?MOMO_MOPLUS_OTHERFEE_DEFAULT_NEW:MOMO_MOPLUS_OTHERFEE_DEFAULT, month:MOMO_MOPLUS_OTHERFEE_MONTH+(on?'＋1/4 金流費調漲 0.5':''), state:'default' };
+  if(raw==null||!(Number(raw)>=0)) return def;
+  const out={ pct:Number(raw), month:MOMO_MOPLUS_OTHERFEE_MONTH+'（已調整）', state:'manual' };
+  if(!on) return out;
+  let day=''; try{ const o=JSON.parse(rawSet); if(o&&/^\d{4}-\d{2}-\d{2}$/.test(o.d)&&Number(o.v)===out.pct) day=o.d; }catch(e){}   // 值對不上＝舊分頁改過，日期不算數
+  out.state=(day>=MO_PAYFEE_FROM_DAY)?'manualNew':'manualOld';
+  return out;
+}
+function moOtherFeeHint(r){
+  if(r.state==='manualNew') return '<div class="mm-ofee-hint">系統預設 '+MOMO_MOPLUS_OTHERFEE_DEFAULT_NEW+'%（已含 1/4 調漲）</div>';
+  if(r.state!=='manualOld') return '';
+  return '<div class="mm-ofee-hint is-old"><div>你這台設定的是 <b>'+r.pct+'%</b>，momo 1/4 起金流費 +0.5%</div><div class="mm-ofee-btns">'
+    +'<button type="button" class="mm-btn" onclick="momoMoPlusOtherFeeUseDefault()">改用系統預設 '+MOMO_MOPLUS_OTHERFEE_DEFAULT_NEW+'%</button>'
+    +'<button type="button" class="mm-btn" onclick="momoMoPlusOtherFeeKeep()">我已經算進去了，保留</button></div></div>';
+}
+// 本機測試用：把某個來源月的 E001 文件平移成 2027-01（期別換月、數字不動），跟原月份並排就能比費用差
+function moPayFeeShiftDoc(doc, months){
+  const src=String(doc.src), from='20'+src.slice(0,2)+'-'+src.slice(2), to=MO_PAYFEE_FROM_MONTH;
+  const mv=o=>{ const r={}; Object.keys(o||{}).forEach(p=>{ if(p.slice(0,7)===from) r[to+p.slice(7)]=o[p]; }); return r; };
+  const mv2=o=>{ const r={}; Object.keys(o||{}).forEach(s=>{ const x=mv(o[s]); if(Object.keys(x).length) r[s]=x; }); return r; };
+  const d=JSON.parse(JSON.stringify(doc));
+  ['byPeriodSold','byPeriodRev'].forEach(k=>{ d[k]=mv(d[k]); });
+  ['bySku','bySkuRev','bySkuOrigin'].forEach(k=>{ if(d[k]) d[k]=mv2(d[k]); });
+  d.src='2701'; d.intransit={n:0,qty:0}; d.excluded={n:0}; d.unknown={}; delete d.cutoff; delete d.srcRange;
+  if(Array.isArray(months)) d.e001FeeMonths=months.slice();
+  return d;
+}
+function moPayFeeMockHostOk(host){ return /^(localhost|127\.0\.0\.1)$/.test(String(host||'')); }
+// ─── harness 抽取標記：MOPLUS-PAYFEE-PURE-END
+// 本機測試：__moPayFeeMock({today:'2027-01-05', e001:true, months:['2027-01','2026-12','2026-11'], manual:9.5, manualDay:'2027-01-03'})；(false) 關閉。
+//   只在 localhost／127.0.0.1 有效；假日期、假的 1 月訂單、費率設定全在記憶體，不寫 localStorage、不寫雲端，重新整理就消失。
+//   e001 也可以寫一家：'MO+麻吉'；months＝假裝費率是從哪幾個來源月算的；manual:null＝這台沒有手動值。
+let _moPayFeeMock=null;
+function _moOtherFeeLs(op,k,v){
+  if(_moPayFeeMock){ const s=_moPayFeeMock.store; if(op==='get') return k in s?s[k]:null; if(op==='set') s[k]=String(v); else delete s[k]; return null; }
+  try{ if(op==='get') return localStorage.getItem(k); if(op==='set') localStorage.setItem(k,String(v)); else localStorage.removeItem(k); }catch(e){}
+  return null;
+}
+function _moPayFeeToday(){ return (_moPayFeeMock&&_moPayFeeMock.today)||moPayFeeTaipeiDay(Date.now()); }
+window.__moPayFeeMock=function(opt){
+  if(!moPayFeeMockHostOk(location.hostname)){ console.warn('__moPayFeeMock 只在本機測試站（localhost）可用，這裡沒有任何作用'); return { mock:false }; }
+  const hadDocs=!!(_moPayFeeMock&&Object.keys(_moPayFeeMock.docs).length);
+  _moPayFeeMock=null;
+  if(opt){
+    const store={}; [MO_OTHERFEE_KEY,MO_OTHERFEE_SET_KEY].forEach(k=>{ const v=_moOtherFeeLs('get',k); if(v!=null) store[k]=v; });
+    if('manual' in opt){ delete store[MO_OTHERFEE_KEY]; delete store[MO_OTHERFEE_SET_KEY];
+      if(opt.manual!=null){ store[MO_OTHERFEE_KEY]=String(opt.manual); if(opt.manualDay) store[MO_OTHERFEE_SET_KEY]=JSON.stringify({d:opt.manualDay,v:Number(opt.manual)}); } }
+    const docs={};
+    if(opt.e001) ['MO+麻吉','MO+森之旅','MO+玩樂'].filter(s=>opt.e001===true||opt.e001===s).forEach(s=>{
+      const real=momoListE001Docs(s), src=Object.keys(real).filter(k=>k<'2701'&&real[k]&&real[k].hasPrice).sort().pop();
+      if(src) docs[s]=moPayFeeShiftDoc(real[src],opt.months); });
+    _moPayFeeMock={ today:opt.today||null, store, docs };
+  }
+  momoBumpMoPlusEpoch();
+  if((hadDocs||(_moPayFeeMock&&Object.keys(_moPayFeeMock.docs).length))&&momoIsMoPlus(curMomoShop)&&document.getElementById('momo-tbl-'+curMomoShop)) momoRenderShop(curMomoShop);
+  _moOtherFeeRefresh();
+  return _moPayFeeMock?{ mock:true, today:_moPayFeeToday(), otherFee:momoMoPlusOtherFeeRate(), e001:Object.keys(_moPayFeeMock.docs) }:{ mock:false };
+};
 // ── E001 未結算銷量本機儲存（per-shop per-source-month 分片，比照 momo_moplus_origins）：ec_momo_e001|<shop>|<src> ──
 //   分片＝重上傳同一份檔案為冪等（整 doc 取代、不累加）、大小有界。走 _markPending → __cloudE001.setSrc 上雲（Keani 同意後新增）。
 //   期別歸屬：每個期別 P（月份 M）只由「來源月 src==M」的 doc 提供（一份檔的跨月尾巴由各自月份的 doc 主掌）→ 同期別跨檔不雙計。
@@ -21245,6 +21356,7 @@ function momoListE001Docs(shop){   // src(YYMM) → doc（跨三鏡像聯集；�
   const scan=st=>{ if(!st)return; Object.keys(st).forEach(kk=>{ if(kk.indexOf(pref)===0){ const src=kk.slice(pref.length); if(isMonthSrc(src) && out[src]==null) out[src]=st[kk]; } }); };
   try{ scan(Store._profitMem); scan(Store._mem); }catch{}
   try{ for(let i=0;i<localStorage.length;i++){ const kk=localStorage.key(i); if(kk&&kk.indexOf(pref)===0){ const src=kk.slice(pref.length); if(isMonthSrc(src) && out[src]==null){ try{ out[src]=JSON.parse(localStorage.getItem(kk)); }catch{} } } } }catch{}
+  if(_moPayFeeMock&&_moPayFeeMock.docs[shop]) out['2701']=_moPayFeeMock.docs[shop];   // 本機測試 __moPayFeeMock
   return out;
 }
 function momoClearE001(shop){   // 清所有來源月 doc（本機三鏡像；雲端不動、要清雲端另走）
@@ -23510,7 +23622,7 @@ function momoRenderProfitBody(shop, tableOnly){
         if(r.moPlus && r.e001Estimated){
           // 未結算估算列：算式＋逐原廠成本明細（原廠 × 件數 × 單位成本）
           const _ot=momoE001OriginsTip(r.e001Origins, r.e001OriginLegacy);
-          mTip=` title="${('未結算估算：淨利 '+momoMoney(r.profit||0)+' ＝ 營收 '+momoMoney(r.revenue||0)+'（售價×數量，含稅）×100/105（扣營業稅 '+momoMoney(r.tax||0)+'）− 成本 '+momoMoney(r.cost||0)+'（未稅）− 估算平台費 '+momoMoney(r.feeD||0)+(r.e001FeeRate!=null?'（費率 '+(r.e001FeeRate*100).toFixed(1)+'%）':'')+'；淨利率 ÷ 營收'+(_ot?'\n'+_ot:'')).replace(/&/g,'&amp;').replace(/"/g,'&quot;')}"`;
+          mTip=` title="${('未結算估算：淨利 '+momoMoney(r.profit||0)+' ＝ 營收 '+momoMoney(r.revenue||0)+'（售價×數量，含稅）×100/105（扣營業稅 '+momoMoney(r.tax||0)+'）− 成本 '+momoMoney(r.cost||0)+'（未稅）− 估算平台費 '+momoMoney(r.feeD||0)+(r.e001FeeRate!=null?'（費率 '+moPayFeeText({rate:r.e001FeeRate,base:r.e001FeeRateBase,add:r.e001FeeAdd,unknown:r.e001FeeUnknown})+'）':'')+'；淨利率 ÷ 營收'+(_ot?'\n'+_ot:'')).replace(/&/g,'&amp;').replace(/"/g,'&quot;')}"`;
         } else if(r.moPlus){
           mTip=` title="淨利 ${momoMoney(r.profit||0)} ＝ 營收 ${momoMoney(r.revenue||0)}（A貨款 ${momoMoney(r.revenueA||0)} ＋ B運費代收 ${momoMoney(r.feeB||0)}，B 同訂單營收攤估）×100/105（扣營業稅 ${momoMoney(r.tax||0)}）− 成本 ${momoMoney(r.cost||0)}（未稅）− 手續費D ${momoMoney(r.feeD||0)}（逐筆）− 代扣運費C ${momoMoney(r.feeC||0)}（逐筆）；淨利率 ÷ (A＋B)"`;
         }
@@ -23685,8 +23797,8 @@ function momoRenderProfitBody(shop, tableOnly){
         statusChip=`<span class="mm-status no" title="${_pTip}">◐ 部分對帳</span>`;
       } else if(_e001Est){
         // MO+ 未結算（E001）：沿用甲配未對帳狀態晶片「⚠ 未對帳」（同 mm-status no 樣式、同容器）；估算費率與來源月放 tooltip、不佔版面、不另做橫幅。
-        const _efr=momoMoPlusE001Ctx(shop).estFee;
-        const _tip=('未結算估算（E001）：營收＝售價×數量（實測＝對帳明細 A 貨款口徑，未含 B 運費代收）；淨利＝營收×100/105（扣營業稅，同已結算）− 成本 − 估算平台費；淨利率用估算平台費率 '+(_efr?(_efr.rate*100).toFixed(1)+'%（'+_efr.mode+(_efr.months?' '+_efr.months.join('/'):'')+'、含成交手續費+其他D+運費淨）':'—')+'。待該期別對帳明細上傳後由結算值完全取代（不並存不相加）。').replace(/"/g,'&quot;');
+        const _efr=momoMoPlusE001Ctx(shop).estFee, _efrP=momoExpandPeriod(period), _efrUse=moPayFeeRateFor(_efr, _efrP[_efrP.length-1]);   // 跟選定期別實際用的費率一致
+        const _tip=('未結算估算（E001）：營收＝售價×數量（實測＝對帳明細 A 貨款口徑，未含 B 運費代收）；淨利＝營收×100/105（扣營業稅，同已結算）− 成本 − 估算平台費；淨利率用估算平台費率 '+(_efr?moPayFeeText(_efrUse)+'（'+_efr.mode+(_efr.months?' '+_efr.months.join('/'):'')+'、含成交手續費+其他D+運費淨）':'—')+'。待該期別對帳明細上傳後由結算值完全取代（不並存不相加）。').replace(/"/g,'&quot;');
         statusChip=`<span class="mm-status no" title="${_tip}">⚠ 未對帳</span>`;
       }
     }
@@ -24753,12 +24865,13 @@ function momoPCRefresh(){
     else feeCard=`<div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px"><div style="font-size:12px;color:#64748b">成交費率（反推）</div>
       <div style="font-size:20px;font-weight:800;margin-top:4px">${S.orig.fee}% <span style="font-size:12px;font-weight:500;color:#64748b">${_momoEsc(S.feeNote)}</span></div></div>`;
     const oCard=`<div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px"><div style="font-size:12px;color:#64748b">其他平台費用率（唯讀）</div>
-      <div style="font-size:20px;font-weight:800;margin-top:4px">${other.pct}% <span style="font-size:12px;font-weight:500;color:#64748b">取自 ${_momoEsc(other.month)}</span></div></div>`;
+      <div style="font-size:20px;font-weight:800;margin-top:4px">${other.pct}% <span style="font-size:12px;font-weight:500;color:#64748b">取自 ${_momoEsc(other.month)}</span></div>${momoMoPlusOtherFeeHintHTML()}</div>`;
     // 費率卡含輸入框：焦點中不重畫，避免打字被打斷
     const ae=document.activeElement;
     cards.children[0] && (cards.children[0].outerHTML=wCard);
     if(!(S.feeEditable && ae && ae.id==='momo-pc-fee')){ if(cards.children[1]) cards.children[1].outerHTML=feeCard; }
     if(cards.children.length<3){ cards.innerHTML=wCard+feeCard+oCard; }
+    else cards.children[2].outerHTML=oCard;   // 其他平台費用率按了「改用系統預設／保留」要跟著變
   }
   // 逐列
   const seen={};
@@ -25970,7 +26083,7 @@ function momoMoPlusEditMarginHTML(shop, p, origin, priceOverride){
       <div><div style="${_MOMO_LB}">(a) 商品層淨利率 <span title="(售價−成本−成交手續費)/售價；未含其他平台費用" style="color:#9ca3af;cursor:help">ⓘ</span></div><div style="font-size:20px;font-weight:800;color:${col(a)}">${a.toFixed(1)}%</div></div>
       <div><div style="${_MOMO_LB}">(b) 預估實際淨利率 <span title="(a) 再扣其他平台費用率（運費淨＋其他手續費）" style="color:#9ca3af;cursor:help">ⓘ</span></div><div style="font-size:20px;font-weight:800;color:${col(b)}">${b.toFixed(1)}%</div></div>
     </div>
-    <div style="font-size:11px;color:#9ca3af;margin-top:6px;line-height:1.7">成本 $${cost}｜售價 $${sp}｜${feeNote}｜(b) 再扣其他平台費用率 <b>${other.pct}%</b>（取自 ${_momoEsc(other.month)}）</div>`;
+    <div style="font-size:11px;color:#9ca3af;margin-top:6px;line-height:1.7">成本 $${cost}｜售價 $${sp}｜${feeNote}｜(b) 再扣其他平台費用率 <b>${other.pct}%</b>（取自 ${_momoEsc(other.month)}）</div>${momoMoPlusOtherFeeHintHTML()}`;
 }
 function momoMoPlusEditRecalc(shop){
   const box=document.getElementById('momo-mpedit-margin-'+shop); if(!box) return;
@@ -26231,14 +26344,20 @@ function momoBatchSubmitAdd(shop){
 }
 // ── MO+ 建檔（只需 商品編號 + 商品名稱；成本靠原廠編號從 ec_momo_cost_by_origin 自動帶、手填會與自動值衝突）──
 //   單筆 + 批次貼上（247 筆一次建）。建的是最小 product {sku,name,periods:{}}：無 cost/售價/進價 → P3b-2 顯示「缺成本」非 0。
-// 其他平台費用率（毛利率(b)用）：預設取最近完整結算月 2606好麻吉＝9.41%（其他D 5.97%＋運費淨 3.44%），可人工覆寫存 localStorage。
+// 其他平台費用率（毛利率(b)用）：預設取最近完整結算月 2606好麻吉＝9.41%（其他D 5.97%＋運費淨 3.44%），2027/1/4 起 9.91%（金流費 +0.5%）；可人工覆寫存 localStorage。
 //   ⚠ 自動從 recon doc 逐月推導＝延後到成交費率完整版；此簡化版用固定預設 + 可調 + 標月份。
-const MOMO_MOPLUS_OTHERFEE_DEFAULT=9.41, MOMO_MOPLUS_OTHERFEE_MONTH='2606 好麻吉結算';
-function momoMoPlusOtherFeeRate(){
-  try{ const v=localStorage.getItem('ec_momo_moplus_otherfee'); if(v!=null && Number(v)>=0) return {pct:Number(v), month:MOMO_MOPLUS_OTHERFEE_MONTH+'（已調整）'}; }catch(e){}
-  return {pct:MOMO_MOPLUS_OTHERFEE_DEFAULT, month:MOMO_MOPLUS_OTHERFEE_MONTH};
+//   手動調過的值絕不自動改，1/4 起只在旁邊提醒（moOtherFeeHint）。規則與文字在 MOPLUS-PAYFEE-PURE（moOtherFeeResolve）。
+function momoMoPlusOtherFeeRate(){ return moOtherFeeResolve(_moPayFeeToday(), _moOtherFeeLs('get',MO_OTHERFEE_KEY), _moOtherFeeLs('get',MO_OTHERFEE_SET_KEY)); }
+function momoMoPlusOtherFeeHintHTML(){ return moOtherFeeHint(momoMoPlusOtherFeeRate()); }
+// 三個畫面（新增商品、編輯商品、定價與成本）有開著的都重算；只換試算結果，不動已經打的成本、售價
+function _moOtherFeeRefresh(){
+  ['MO+麻吉','MO+森之旅','MO+玩樂'].forEach(s=>{ momoMoPlusAddPreview(s); momoMoPlusEditRecalc(s); });
+  if(_momoPC&&_momoPC.mp&&document.getElementById('momo-pc-cards')) momoPCRefresh();
 }
-function momoMoPlusSetOtherFee(shop,val){ const v=parseFloat(val); try{ if(v>=0) localStorage.setItem('ec_momo_moplus_otherfee', String(v)); }catch(e){} momoMoPlusAddPreview(shop); }
+function _moOtherFeeStore(v){ _moOtherFeeLs('set',MO_OTHERFEE_KEY,v); _moOtherFeeLs('set',MO_OTHERFEE_SET_KEY,JSON.stringify({d:_moPayFeeToday(),v})); }
+function momoMoPlusSetOtherFee(shop,val){ const v=parseFloat(val); if(v>=0) _moOtherFeeStore(v); _moOtherFeeRefresh(); }
+function momoMoPlusOtherFeeUseDefault(){ _moOtherFeeLs('del',MO_OTHERFEE_KEY); _moOtherFeeLs('del',MO_OTHERFEE_SET_KEY); _moOtherFeeRefresh(); }
+function momoMoPlusOtherFeeKeep(){ const r=momoMoPlusOtherFeeRate(); if(r.state!=='default') _moOtherFeeStore(r.pct); _moOtherFeeRefresh(); }
 // 共用 sku 防護（原批次貼上的正規化，抽出給單筆新增 + 主檔匯入用）：清隱形字/空白，再驗 ^[A-Za-z0-9-]+$。
 //   當初 bug：空格分隔把整行吃進 sku → 「TP00011830001244 恆溫暖腳墊…」46 字元髒資料。RegExp 建構子避免 literal 隱形字。
 function momoCleanSku(raw){ return String(raw==null?'':raw).replace(new RegExp('[\\s\\u00a0\\u200b-\\u200f\\u202a-\\u202e\\u2060\\u3000\\ufeff]','g'),''); }
@@ -26272,7 +26391,7 @@ function momoMoPlusAddPreview(shop){
       <div><div style="${_MOMO_LB}">(a) 商品層淨利率 <span title="(售價−成本−成交手續費)/售價；未含其他平台費用" style="color:#9ca3af;cursor:help">ⓘ</span></div><div style="font-size:20px;font-weight:800;color:${col(a)}">${a.toFixed(1)}%</div></div>
       <div><div style="${_MOMO_LB}">(b) 預估實際淨利率 <span title="(a) 再扣其他平台費用率（運費淨＋其他手續費）" style="color:#9ca3af;cursor:help">ⓘ</span></div><div style="font-size:20px;font-weight:800;color:${col(b)}">${b.toFixed(1)}%</div></div>
     </div>
-    <div style="font-size:11px;color:#9ca3af;margin-top:6px;line-height:1.7">成交手續費 $${feeAmt.toFixed(0)}（售價 ${sp}×${fee}%）｜(b) 再扣其他平台費用率 <input type="number" value="${other.pct}" onchange="momoMoPlusSetOtherFee('${shop}',this.value)" style="width:58px;padding:1px 5px;border:1px solid #e5e7eb;border-radius:5px;font-size:11px"> %，取自 <b>${_momoEsc(other.month)}</b>（可調）</div>`;
+    <div style="font-size:11px;color:#9ca3af;margin-top:6px;line-height:1.7">成交手續費 $${feeAmt.toFixed(0)}（售價 ${sp}×${fee}%）｜(b) 再扣其他平台費用率 <input type="number" value="${other.pct}" onchange="momoMoPlusSetOtherFee('${shop}',this.value)" style="width:58px;padding:1px 5px;border:1px solid #e5e7eb;border-radius:5px;font-size:11px"> %，取自 <b>${_momoEsc(other.month)}</b>（可調）</div>${momoMoPlusOtherFeeHintHTML()}`;
   } else if(origin && cost==null) mHtml='<div style="color:#dc2626;font-size:12px;margin-top:8px">查無成本 → 無法試算淨利（先補該原廠編號成本表）</div>';
   else mHtml='<div style="color:#9ca3af;font-size:12px;margin-top:8px">填 原廠編號＋售價＋成交費率 即時試算兩數淨利率</div>';
   box.innerHTML=costHtml+mHtml;   // 改動五：成本欄已是可輸入 input，不再由此覆寫其值（避免打字時被清掉）
@@ -27452,9 +27571,10 @@ function momoE001Apply(shop){
     intransit:p.intransit, excluded:p.excluded, unknown:p.unknown, cutoff:p.cutoff, srcRange:p.srcRange,
     soldRows:p.soldRows, soldQty:p.soldQty, soldRev:p.soldRev, uploadedAt:momoNowParts().date+' '+momoNowParts().time,
     e001FeeRate:efr.rate, e001FeeMonths:efr.months, e001FeeMode:efr.mode };   // 內嵌估算費率（隨 doc 上雲；讀取端唯一費率來源）
+  const _settled=momoSettledPeriods(shop), _feePeriods=Object.keys(p.byPeriodSold||{}).filter(k=>momoPeriodSrcCode(k)===src&&!_settled.has(k));   // 這份檔會用到估算費率的期別
   const ok=momoSaveE001Doc(shop, src, doc);
   _e001File=null; _e001Parsed=null;
-  if(typeof showToast==='function') showToast(ok?('已存入 E001 未結算銷量（來源月 '+src+'，估算費率 '+(Math.round(efr.rate*1000)/10)+'%）→ 記得按同步雲端'):'E001 這台電腦存不進去，只暫時保留：請現在就按「☁ 同步雲端」，不要重新整理',ok?'success':'error',ok?undefined:8000);
+  if(typeof showToast==='function') showToast(ok?('已存入 E001 未結算銷量（來源月 '+src+'，'+moPayFeeToastText(efr, _feePeriods)+'）→ 記得按同步雲端'):'E001 這台電腦存不進去，只暫時保留：請現在就按「☁ 同步雲端」，不要重新整理',ok?'success':'error',ok?undefined:8000);
   momoRenderMoPlusUpload(shop);
 }
 function momoE001Clear(shop){ if(!confirm('清除本機 E001 未結算銷量資料？（不影響對帳明細）')) return; momoClearE001(shop); momoRenderMoPlusUpload(shop); }
@@ -38899,7 +39019,7 @@ Object.assign(window, {
   momoMoPlusOriginsKey,momoLoadMoPlusOriginsDoc,momoSaveMoPlusOriginsDoc,momoListMoPlusOriginsDocs,momoBuildMoPlusOriginsDoc,momoMoPlusOriginFillCtx,momoMoPlusOriginFillScan,momoMoPlusConsistency,momoMoPlusCompleteness,
   momoFeeRateCandidates,momoIsPromoDate,momoPromoUncoveredMonths,momoBuildFeeCandidates,momoFeeRateAccumulate,momoFeeRateForSku,momoFeeRateSummary,MOMO_FEE_RATES,MOMO_PROMO_TABLE,MOMO_FEE_PAIRS,MOMO_ANNOUNCED_FEE_TABLE,momoMoPlusFeeAnomalySummary,
   momoMoPlusOriginsForSku,momoMoPlusMarginCalc,momoMoPlusMargin,momoMoPlusOrderDate,momoMoPlusLatestSaleForSku,momoDismissMoPlusPriceHint,
-  momoRenderMoPlusBatchAdd,momoMoPlusAddOne,momoMoPlusAddPreview,momoMoPlusSetOtherFee,
+  momoRenderMoPlusBatchAdd,momoMoPlusAddOne,momoMoPlusAddPreview,momoMoPlusSetOtherFee,momoMoPlusOtherFeeUseDefault,momoMoPlusOtherFeeKeep,
   momoMoPlusPrefixFee,momoMoPlusAddOriginChanged,momoMoPlusAddFeeInput,momoMoPlusAddFeeExc,momoMoPlusAddFeeBadge,
   momoReadPdfText,momoRenderRecon,momoReconSetMonth,momoReconPick,momoReconGenerate,momoReconStore,momoReconStoreDecide,
   momoRenderMoPlusRecon,momoMoPlusReconSetMonth,momoMoPlusReconToggle,momoClearMoPlusReconPdf,

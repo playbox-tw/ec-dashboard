@@ -33,7 +33,7 @@ const LSMIG_TOOL_LABELS = {
   ec_d3_suppliers: '供應商', ec_d3_calc_hist: '毛利試算紀錄', ec_d3_competitors: '競品',
   ec_d3_launch: '上架計劃', ec_d3_kanban: '看板（舊）', ec_d3_trend_logs: '熱搜紀錄',
 };
-const LSMIG_OPTIONAL_KEYS = ['ec_momo_moplus_otherfee', 'ec.d2.pricing.sheet', 'ec.d2.pricing.q', 'ec.d2.pricing.colpanel', 'ec.d2.pricing.filterpanel',
+const LSMIG_OPTIONAL_KEYS = ['ec_momo_moplus_otherfee', 'ec_momo_moplus_otherfee_set', 'ec.d2.pricing.sheet', 'ec.d2.pricing.q', 'ec.d2.pricing.colpanel', 'ec.d2.pricing.filterpanel',
   'ec_colorder_user', 'ec_hcols_user', 'ec_colorder_coupang', 'ec_hcols_coupang', 'ec_health_metcols', 'ec_tagfilters_user'];
 const LSMIG_OPTIONAL_PREFIXES = ['ec.d2.pricing.cols.', 'ec.d2.pricing.sort.', 'ec.d2.pricing.numfilters.', 'momo_cols|', 'pchome_cols|', 'ec_filterstate|'];
 
