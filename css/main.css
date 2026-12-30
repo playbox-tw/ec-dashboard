@@ -3215,25 +3215,6 @@ button.hl-pending-item:hover, button.hl-pending-item:focus-visible { color: var(
 .ins-pm-warn { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--text); font-size: 12px; }
 .ins-wp-shop-warn { border-left: 3px solid var(--danger); color: var(--danger); font-weight: 700; }
 .ins-pm-replace { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--info-soft); color: var(--text); font-size: 12px; }
-/* 通路健檢：蝦皮動銷率沒有數字時，細項裡的那行原因 */
-.hl-st-note { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
-/* 通路健檢逐月表：MOMO 動銷率列下面的「以商品頁算」對照小字 */
-.hl-mt-page { font-size: 12px; line-height: 1.6; color: var(--text-muted); }
-
-/* 手機（≤768px）：工作日誌「每日工作進度」左右兩欄改成上下排（月曆在上、右欄在下），每欄全寬。
-   兩欄的 grid 是 daily.js 的 inline style（電腦版 HTML 一字不改），所以用 :has() 從月曆的「‹」鈕往上找到那一層，
-   覆蓋 inline 只能用 !important。電腦版（>768px）完全不受影響。 */
-@media (max-width: 768px) {
-  #main-content div:has(> div > div > #dp-cal-prev-month) { grid-template-columns: minmax(0, 1fr) !important; }
-}
-
-/* 測試專案橫幅（#381）：只在 localhost:8002 出現，js/firebase.js 建立 */
-.ec-testproj-banner {
-  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 2147483647;
-  background: #b45309; color: #fff; font: 700 13px/1.4 sans-serif; padding: 4px 14px;
-  border-radius: 0 0 6px 6px; pointer-events: none; white-space: nowrap;
-}
-
 /* 洞察表「匯入調整」視窗（marketing.js _insImpRender） */
 .ins-imp-open { padding: 6px 12px; font-size: 12px; }
 #ins-imp { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.6; color: var(--text); }
@@ -3258,3 +3239,21 @@ button.hl-pending-item:hover, button.hl-pending-item:focus-visible { color: var(
 .ins-imp-pick { cursor: pointer; }
 .ins-imp-pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .ins-imp-pick:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* 通路健檢：蝦皮動銷率沒有數字時，細項裡的那行原因 */
+.hl-st-note { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+/* 通路健檢逐月表：MOMO 動銷率列下面的「以商品頁算」對照小字 */
+.hl-mt-page { font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+
+/* 手機（≤768px）：工作日誌「每日工作進度」左右兩欄改成上下排（月曆在上、右欄在下），每欄全寬。
+   兩欄的 grid 是 daily.js 的 inline style（電腦版 HTML 一字不改），所以用 :has() 從月曆的「‹」鈕往上找到那一層，
+   覆蓋 inline 只能用 !important。電腦版（>768px）完全不受影響。 */
+@media (max-width: 768px) {
+  #main-content div:has(> div > div > #dp-cal-prev-month) { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
+/* 測試專案橫幅（#381）：只在 localhost:8002 出現，js/firebase.js 建立 */
+.ec-testproj-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+  background: #b45309; color: #fff; font: 700 13px/1.4 sans-serif; padding: 4px 14px;
+  border-radius: 0 0 6px 6px; pointer-events: none; white-space: nowrap;
+}
